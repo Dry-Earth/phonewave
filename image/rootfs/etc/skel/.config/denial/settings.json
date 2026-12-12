@@ -1,0 +1,71 @@
+{
+  "appearance": {
+    "allowClientCursorSurfaces": true,
+    "colorSchemePreference": "preferDark",
+    "cornerRadiusScale": 1.6,
+    "cursorSize": 32,
+    "customAccentColor": 4291869951,
+    "glass": {
+      "appPanelOpacity": 0.4,
+      "blurSigma": 15.9,
+      "opacity": 0.2,
+      "windowOpacity": 0.5
+    },
+    "monitorCornerRadiusScale": 0.4,
+    "transparencyMode": "glass"
+  },
+  "applicationEnvironment": {
+    "applications": {},
+    "default": {}
+  },
+  "apps": {
+    "scale": 1.25
+  },
+  "color": {
+    "appGrades": {},
+    "appLuts": {},
+    "correction": true,
+    "desktopGrade": null,
+    "desktopLut": null,
+    "hdr": {}
+  },
+  "keyboard": {
+    "layouts": [
+      {
+        "layout": "us",
+        "variant": ""
+      }
+    ],
+    "options": [],
+    "repeatDelayMs": 600,
+    "repeatRateHz": 25
+  },
+  "layout": {
+    "scrollingLayoutPreserveSwapSizes": true,
+    "scrollingLayoutWheelSpeed": 1.0,
+    "scrollingLayoutWheelUpDirection": "left",
+    "systemBarSide": "top",
+    "windowLayout": "stacking",
+    "workspaceCount": 4,
+    "workspaceSwitchingOrientation": "horizontal",
+    "workspacesEnabled": true
+  },
+  "lockScreen": {
+    "blurRadius": 0.0
+  },
+  "mouse": {
+    "accelerationEnabled": true,
+    "speed": 0.0
+  },
+  "power": {
+    "idleDpmsTimeoutSeconds": 30
+  },
+  "revision": 1,
+  "touchpad": {
+    "naturalScrollEnabled": false,
+    "scrollSpeedFactor": 1.0,
+    "scrollingLayoutSwipeSpeedFactor": 1.0,
+    "tapToClickEnabled": true
+  },
+  "version": 30
+}

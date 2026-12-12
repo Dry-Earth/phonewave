@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Pack a kernel release's modules into the filesystem a boot image carries
+# after its kernel. Usage: image/boot-tail RELEASE_DIR DEVICE_DIR OUTPUT
+#
+# RELEASE_DIR is a kernel release (devices/README.md, "A kernel release").
+# DEVICE_DIR holds what the device adds next to the modules, laid out as the
+# release folder:
+# firmware/ (looked up before /usr/lib/firmware), systemd/system/ (units
+# the early userspace hands to systemd, and <target>.wants/ links that turn
+# on the services the hardware has) and stock-firmware.conf with its
+# .sha256 (the firmware the phone's own partitions hold, which the early
+# userspace binds into firmware/ through image/stock-firmware), and what
+# services read about the hardware, such as dmail/device.toml, the modem's
+# data path; and tail-packages, the packages only this phone needs, one name
+# a line, which go into packages/ from what image/pack built
+# ($PHONEWAVE_CACHE/image/packages) and which phonewave-system installs at
+# boot where the phone lacks them. The image's root holds one folder,
+# the release, and the phone mounts it at /usr/lib/modules: the kernel, its
+# modules and its firmware then always come from the same partition.
+set -euo pipefail
+release=${1:?usage: image/boot-tail RELEASE_DIR DEVICE_DIR OUTPUT}
+device=${2:?usage: image/boot-tail RELEASE_DIR DEVICE_DIR OUTPUT}
+output=${3:?usage: image/boot-tail RELEASE_DIR DEVICE_DIR OUTPUT}
+name=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["release"])' "$release/manifest.json")
+
+stage=$(mktemp -d)
+# mktemp makes it 0700, and the image root takes its mode: everyone reads it.
+chmod 755 "$stage"
+trap 'rm -rf "$stage"' EXIT
+cp -a "$release/modules-root/lib/modules/$name" "$stage/"
+rm -f "$stage/$name/build" "$stage/$name/source"
+install -m644 "$release/artifacts/kernel.config" "$stage/$name/config"
+install -m644 "$release/artifacts/System.map" "$stage/$name/System.map"
+cp -a "$device/." "$stage/$name/"
+if [ -f "$device/tail-packages" ]; then
+  rm "$stage/$name/tail-packages"
+  built=${PHONEWAVE_CACHE:-/mnt/development/phonewave-cache}/image/packages
+  mkdir -p "$stage/$name/packages"
+  while read -r package; do
+    case $package in ''|'#'*) continue ;; esac
+    found=
+    for file in "$built/$package"-*.pkg.tar.zst; do
+      [ -e "$file" ] || continue
+      # trusty-storage-1-1 is trusty-storage's; trusty-storage-proxy-1-1 is not.
+      [ "$(bsdtar -xOf "$file" .PKGINFO | sed -n 's/^pkgname = //p')" = "$package" ] || continue
+      found=$file
+    done
+    [ -n "$found" ] || { echo "boot-tail: no built $package in $built: image/pack its recipe" >&2; exit 1; }
+    install -m644 "$found" "$stage/$name/packages/"
+  done < "$device/tail-packages"
+fi
+if [ -f "$device/stock-firmware.conf" ]; then
+  target=$(. "$device/stock-firmware.conf"; echo "$target")
+  install -Dm755 "$(dirname "$0")/stock-firmware" "$stage/$name/libexec/stock-firmware"
+  mkdir -p "$stage/$name/firmware/$target"
+fi
+# Compressed with LZ4: the firmware and System.map shrink by about half,
+# which a boot partition with little room left needs (the RedMagic's, once
+# its kernel carries BTF). Every perpetua kernel reads it (EROFS_FS_ZIP);
+# erofs stores the zstd modules as they are, since they do not shrink.
+mkfs.erofs --quiet -b4096 -zlz4hc --all-root -T0 "$output" "$stage" >/dev/null
+echo "$output: $name, $(($(stat -c %s "$output") / 1048576)) MiB"

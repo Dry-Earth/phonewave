@@ -1,0 +1,33 @@
+# The unprivileged Denial session and the Droidloom cell.
+SUBSYSTEM=="drm", KERNEL=="card*", GROUP="video", MODE="0660"
+SUBSYSTEM=="drm", KERNEL=="renderD*", GROUP="render", MODE="0666"
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0666"
+SUBSYSTEM=="input", GROUP="input", MODE="0660"
+SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"
+# Denial raises the GPU's minimum frequency while the user touches the screen.
+SUBSYSTEM=="devfreq", DRIVERS=="adreno", RUN+="/usr/bin/chgrp video /sys%p/min_freq", RUN+="/usr/bin/chmod g+w /sys%p/min_freq"
+SUBSYSTEM=="devfreq", DRIVERS=="panfrost", RUN+="/usr/bin/chgrp video /sys%p/min_freq", RUN+="/usr/bin/chmod g+w /sys%p/min_freq"
+SUBSYSTEM=="devfreq", DRIVERS=="panthor", RUN+="/usr/bin/chgrp video /sys%p/min_freq", RUN+="/usr/bin/chmod g+w /sys%p/min_freq"
+# Always-on display: Denial sets a panel driver's `ambient` switch while its
+# lock screen shows the always-on picture, on a phone whose boot image tail
+# names that switch (/etc/denial/ambient-display.json). A panel driver built
+# into the kernel sends no event: phonewave-ambient-display.conf.
+ACTION=="add", SUBSYSTEM=="module", TEST=="parameters/ambient", RUN+="/usr/bin/chgrp video /sys%p/parameters/ambient", RUN+="/usr/bin/chmod g+w /sys%p/parameters/ambient"
+# Denial keeps Wi-Fi power save off while a screen is lit, so a frame after a
+# quiet gap is not held until the chip's next wake, and allows it again when
+# every screen is dark.
+SUBSYSTEM=="pci", TEST=="power_save_allowed", RUN+="/usr/bin/chgrp seat /sys%p/power_save_allowed", RUN+="/usr/bin/chmod g+w /sys%p/power_save_allowed"
+# Denial sets the device's own lights (multicolor LEDs, such as a logo or
+# trigger lights) to the colours chosen in Settings, and turns them off with
+# the screen when asked.
+SUBSYSTEM=="leds", TEST=="multi_intensity", RUN+="/usr/bin/chgrp video /sys%p/brightness /sys%p/multi_intensity", RUN+="/usr/bin/chmod g+w /sys%p/brightness /sys%p/multi_intensity"
+# Denial toggles the camera flash LED in torch mode and adjusts its brightness.
+SUBSYSTEM=="leds", TEST=="flash_strobe", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"
+SUBSYSTEM=="leds", KERNEL=="*:torch*", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"
+SUBSYSTEM=="leds", KERNEL=="*:flash*", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"
+# Denial switches bypass charging, on a battery whose driver offers it: the
+# phone runs from the charger and the battery neither charges nor drains.
+SUBSYSTEM=="power_supply", ATTR{type}=="Battery", TEST=="charge_behaviour", RUN+="/usr/bin/chgrp video /sys%p/charge_behaviour", RUN+="/usr/bin/chmod g+w /sys%p/charge_behaviour"
+# FocalTech FT3518 boots at 131 Hz (0x0d); raise it to 180 Hz (0x12, matching
+# stock high-refresh mode and 2x the 90 Hz display) so touch samples land evenly.
+ACTION=="add|change", SUBSYSTEM=="i2c", ATTR{name}=="ft3518", TEST=="report_rate", ATTR{report_rate}="18"

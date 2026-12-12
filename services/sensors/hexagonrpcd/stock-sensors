@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Lay out the ADSP's sensor configuration from the phone's stock partitions.
+
+    stock-sensors DIR
+
+Runs as root before hexagonrpcd, which serves DIR to the ADSP. Reads the
+booted slot's vendor and odm inside super (the other slot's when the booted
+one has no usable vendor or no sensor configuration) and persist, all read-only, and
+copies what the ADSP's sensor drivers read into DIR:
+
+    sensors/config        vendor's etc/sensors/config
+    sensors/sns_reg.conf  vendor's etc/sensors/sns_reg_config
+    sensors/registry      persist's sensors/registry/registry, or the
+                          registry generated from sensors/config when the
+                          tail's hexagonrpcd/registry.conf asks for one
+    sensors/registry/factory_data
+                          persist's sensors/registry/factory_data, where the
+                          phone has one
+    socinfo               soc_id and revision from /sys/devices/soc0,
+                          overlaid with the tail's hexagonrpcd/socinfo/
+    odm/sensors/config    odm's etc/sensors/config, where the phone has one
+    odm/sensor/config     odm's etc/sensor/config, where the phone has one
+    dsp                   empty
+
+The tail is the filesystem the boot image mounts at /usr/lib/modules/RELEASE:
+a phone that compiles its own registry says so in
+hexagonrpcd/registry.conf (platform=... and soc_id=...), and the platform
+attributes its ADSP expects in hexagonrpcd/socinfo/.
+
+A copy, not the partitions: the ADSP may write its registry, and those
+writes stay in DIR until the next start.
+"""
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+SUPER = "/dev/disk/by-partlabel/super"
+PERSIST = "/dev/disk/by-partlabel/persist"
+TAIL = os.path.join("/usr/lib/modules", os.uname().release)
+SSCREGISTRYGEN = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+			      "sscregistrygen")
+
+
+def registry_request():
+    """The platform and SoC id the tail asks a registry to be generated for."""
+    try:
+        text = open(os.path.join(TAIL, "hexagonrpcd/registry.conf")).read()
+    except OSError:
+        return None
+
+    values = {}
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, sep, value = line.partition("=")
+        if not sep:
+            sys.exit("stock-sensors: hexagonrpcd/registry.conf needs key=value lines")
+        values[key.strip()] = value.strip()
+
+    if not values.get("platform") or not values.get("soc_id"):
+        sys.exit("stock-sensors: hexagonrpcd/registry.conf needs platform= and soc_id=")
+
+    return values["platform"], values["soc_id"]
+
+
+def stage_socinfo(out):
+    """The soc0 files the ADSP reads: the kernel's, then the tail's over them."""
+    dest = os.path.join(out, "socinfo")
+    os.makedirs(dest, exist_ok=True)
+    for name in ("soc_id", "revision"):
+        try:
+            shutil.copyfile(os.path.join("/sys/devices/soc0", name),
+                            os.path.join(dest, name))
+        except OSError:
+            pass
+
+    overlay = os.path.join(TAIL, "hexagonrpcd/socinfo")
+    if os.path.isdir(overlay):
+        shutil.copytree(overlay, dest, dirs_exist_ok=True)
+
+
+def booted_slot():
+    """The slot suffix the bootloader started, or empty."""
+    for path in ("/proc/bootconfig", "/proc/cmdline"):
+        try:
+            text = open(path).read()
+        except OSError:
+            continue
+        m = re.search(r'androidboot\.slot_suffix\s*=?\s*"?(_[ab])', text)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def linear_table(device, partition, slot):
+    """The device-mapper table of one logical partition in super, or None."""
+    with open(device, "rb") as f:
+        f.seek(4096)
+        geometry = f.read(4096)
+        if struct.unpack_from("<I", geometry, 0)[0] != 0x616C4467:
+            sys.exit("stock-sensors: super has no LP geometry")
+        metadata_size, slot_count = struct.unpack_from("<II", geometry, 40)
+        slot_index = 1 if slot == "_b" else 0
+        if slot_index >= slot_count:
+            return None
+        f.seek(4096 + 2 * 4096 + slot_index * metadata_size)
+        meta = f.read(metadata_size)
+    if len(meta) < 4 or struct.unpack_from("<I", meta, 0)[0] != 0x414C5030:
+        return None
+    header_size, = struct.unpack_from("<I", meta, 8)
+    tables = meta[header_size:]
+    parts = struct.unpack_from("<III", meta, 80)
+    extents = struct.unpack_from("<III", meta, 92)
+    for i in range(parts[1]):
+        name, _attrs, first, count, _group = struct.unpack_from(
+            "<36sIIII", tables, parts[0] + i * parts[2])
+        if name.rstrip(b"\0").decode() != partition:
+            continue
+        lines, start = [], 0
+        for e in range(first, first + count):
+            sectors, kind, data, source = struct.unpack_from(
+                "<QIQI", tables, extents[0] + e * extents[2])
+            if kind != 0 or source != 0:
+                sys.exit(f"stock-sensors: {partition}: extent type {kind} on device {source}")
+            lines.append(f"{start} {sectors} linear {device} {data}")
+            start += sectors
+        return "".join(line + "\n" for line in lines) if lines else None
+    return None
+
+
+def mounted_at(device):
+    """Where the whole filesystem on device is already mounted, or None.
+
+    The kernel refuses a second, read-only mount of an ext4 filesystem that is
+    mounted read-write, such as persist under the fingerprint secure storage.
+    """
+    rdev = os.stat(device).st_rdev
+    wanted = f"{os.major(rdev)}:{os.minor(rdev)}"
+    with open("/proc/self/mountinfo") as f:
+        for line in f:
+            fields = line.split()
+            if fields[2] == wanted and fields[3] == "/":
+                return fields[4].replace("\\040", " ")
+    return None
+
+
+def stage(out, slot, note=""):
+    """Copy slot's stock sensor files into out; False when it has none."""
+    device = os.path.realpath(SUPER)
+    tables = {name: linear_table(device, name + slot, slot) for name in ("vendor", "odm")}
+    if tables["vendor"] is None:
+        return False
+    with tempfile.TemporaryDirectory() as work:
+        mounted, mapped = [], []
+        try:
+            for name, table in tables.items():
+                if table is None:
+                    continue
+                dm = f"stock-sensors-{name}"
+                subprocess.run(["dmsetup", "remove", dm], stderr=subprocess.DEVNULL, check=False)
+                subprocess.run(["dmsetup", "create", "--readonly", dm], input=table, text=True, check=True)
+                mapped.append(dm)
+                os.mkdir(os.path.join(work, name))
+                # A vendor in the table but with no filesystem is a stale slot.
+                if subprocess.run(["mount", "-o", "ro", f"/dev/mapper/{dm}", os.path.join(work, name)],
+                                  check=name != "vendor").returncode:
+                    return False
+                mounted.append(os.path.join(work, name))
+            vendor = os.path.join(work, "vendor")
+            if not os.path.isdir(os.path.join(vendor, "etc/sensors/config")):
+                return False
+            persist = mounted_at(PERSIST)
+            if persist is None:
+                persist = os.path.join(work, "persist")
+                os.mkdir(persist)
+                # noload: never replay persist's journal.
+                subprocess.run(["mount", "-o", "ro,noload", PERSIST, persist], check=True)
+                mounted.append(persist)
+
+            os.makedirs(out, mode=0o700, exist_ok=True)
+            for entry in os.listdir(out):
+                path = os.path.join(out, entry)
+                shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+            sensors = os.path.join(out, "sensors")
+            shutil.copytree(os.path.join(vendor, "etc/sensors/config"), os.path.join(sensors, "config"))
+            shutil.copyfile(os.path.join(vendor, "etc/sensors/sns_reg_config"),
+                            os.path.join(sensors, "sns_reg.conf"))
+
+            registry = os.path.join(sensors, "registry")
+            request = registry_request()
+            if request is None:
+                shutil.copytree(os.path.join(persist, "sensors/registry/registry"), registry)
+            else:
+                # The phone compiles its own registry: serving persist's makes
+                # its sensor process assert in SNS_REG_INIT.
+                if not os.access(SSCREGISTRYGEN, os.X_OK):
+                    sys.exit(f"stock-sensors: {SSCREGISTRYGEN} is missing")
+                os.mkdir(registry)
+                subprocess.run([SSCREGISTRYGEN, "-p", request[0], "-s", request[1],
+                                os.path.join(sensors, "config"), registry], check=True)
+                if not os.listdir(registry):
+                    sys.exit("stock-sensors: sscregistrygen generated no registry entries")
+
+            factory = os.path.join(persist, "sensors/registry/factory_data")
+            if os.path.isdir(factory):
+                shutil.copytree(factory, os.path.join(registry, "factory_data"))
+
+            stage_socinfo(out)
+            # Xiaomi's odm says sensors, OnePlus's sensor.
+            for name in ("sensors", "sensor"):
+                odm = os.path.join(work, "odm/etc", name, "config")
+                if os.path.isdir(odm):
+                    shutil.copytree(odm, os.path.join(out, "odm", name, "config"))
+            os.mkdir(os.path.join(out, "dsp"))
+        finally:
+            for path in reversed(mounted):
+                subprocess.run(["umount", path], check=False)
+            for dm in mapped:
+                subprocess.run(["dmsetup", "remove", dm], check=False)
+    print(f"stock-sensors: vendor{slot}"
+          + (f", odm{slot}" if tables["odm"] else "") + " and persist"
+          + (", generated registry" if request is not None else "")
+          + note)
+    return True
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: stock-sensors DIR")
+    booted = booted_slot()
+    other = {"_a": "_b", "_b": "_a"}.get(booted)
+    if stage(sys.argv[1], booted):
+        return
+    # The stock system may live in the other slot than the one Linux booted
+    # from: a phone installed on the active slot, with Android kept in the other.
+    if other and stage(sys.argv[1], other, f" (the other slot: vendor{booted} has none)"):
+        return
+    sys.exit(f"stock-sensors: no vendor with etc/sensors/config in super (slot{booted or ' unknown'})")
+
+
+if __name__ == "__main__":
+    main()

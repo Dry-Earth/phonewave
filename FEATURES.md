@@ -1,0 +1,586 @@
+# Features
+
+What works on each device, and when someone last tried it. Read this before
+bringing anything up. When a test passes or something breaks, change the row
+in the same commit.
+
+Status:
+
+- **works**: tried on the device and it does its job.
+- **partial**: works, with the gap named in Notes.
+- **broken**: worked before, or should, and fails now.
+- **untested**: nobody has tried it yet.
+- **not started**: work is needed before it can be tried.
+- **none**: the device doesn't have it.
+- **?**: not recorded yet.
+
+Tested: the date, the kernel build and who tried it: *user* (in hand) or
+*probe* (checked from a shell on the device).
+
+Wake from screen off means the power key brings the screen back; gestures
+that also wake it are in Notes. Video decode means the hardware decoder.
+
+Every table has the same rows in the same order; rows only one device has come
+last.
+
+## nx809j: Nubia RedMagic 11 Pro (SM8850)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-06, devices-231, probe | The shared image on `denial` (sda13), Android keeps `userdata`; shared init_boot, whose rescue fastboot writes this slot's `boot` and `init_boot` |
+| Display | works | 2026-11-09, devices-314, user | RM692H5, 60 to 144 Hz (devices-128); Denial runs it at 144 Hz. Two boots came up with a corrupted screen (devices-130, 2026-10-28); cause unknown |
+| Brightness | works | 2026-11-09, devices-310, user | |
+| Wake from screen off | works | 2026-11-02, devices-222, user | Power key; also double tap and the fingerprint area. The panel stays in standby and wakes in 12 to 23 ms. Beside a monitor the phone sleeps to its always-on picture without locking |
+| GPU | works | 2026-12-01, devices-456, probe | Adreno 840: freedreno GLES 3.2, turnip. ACD on, every level 160 to 1200 MHz delivers its clock; the first GMU boot at probe fails and the next open brings the GPU up (linux-perpetua `devices/nx809j/gpu-acd.md`) |
+| Touch | works | 2026-11-09, devices-310, user | Synaptics S3910, reporting at 240 Hz; its firmware starts at 120 Hz |
+| Keys | works | 2026-11-09, devices-310, user | |
+| Haptics | works | devices-130, user | AW86938, hapticd |
+| Storage | works | | UFS |
+| USB device | works | probe | SSH over USB |
+| USB host | ? | | |
+| Video out (USB-C) | works | 2026-11-09, devices-310, user | DisplayPort; the phone's screen goes off and on while the monitor stays lit |
+| Display audio (USB-C) | works | 2026-12-05, devices-526, user | DisplayPort: while a display is connected it is the default output, and sound moves back to the speakers when it is unplugged. 48 kHz, 16 bit, stereo. Needs the kernel's dp-dai-link (linux-perpetua #85) and a boot image whose topology is built from `devices/nx809j/audio/topology` |
+| Charging | works | devices-130, probe; 2026-11-30, devices-414, probe | The firmware charges; USB PD 9 V at about 3 A. Bypass charging: `charge_behaviour` `inhibit-charge` on qcom-battmgr-bat holds the battery (status Not charging) while the charger carries the phone; the kernel re-sends the hold while a charger is on, since the firmware drops it on a replug, and lets go under 15 %. Settings › Power › Battery and charging: Bypass now ends when the charger is pulled; Bypass for apps holds while a listed app is on screen, or another session has the seat, and stays armed across replugs; below a floor (20 %) a held battery charges 10 points and holds again. The status bar shows a plug on a cyan battery while held. Charge limit: the firmware ignores the thresholds, so the kernel holds at the end threshold itself (devices-413: on a charger, Not charging within 2 s and the battery current near 0; devices-414: the hold sends 6 power_supply events in 20 s, devices-412 and 413 about 17 a second); UPower offers 75–80 % (hwdb), its 80 % stop not yet seen. UPower's state says discharging while held |
+| Battery | works | 2026-11-09, devices-317, probe | battmgr; reports what it holds when full (6670 of 7500 mAh), which Settings needs to show it |
+| Wi-Fi | works | 2026-11-09, devices-310, user | WCN7860, ath12k |
+| Bluetooth | works | 2026-11-09, devices-310, user | On the image radio-addr gives the controller its address |
+| Speakers | works | 2026-11-09, devices-310, user | Through the shared UCM profile; the amplifiers run 6 dB under stock, which has speaker protection in the audio DSP. Android apps' media volume is the host's output volume, both ways, mute included (2026-11-26, Droidloom 0.1.0-49.13, probe) |
+| Microphones | works | 2026-11-18, devices-393, Droidloom 0.1.0-44.1, user | The main microphone (AMIC1), in Linux and in Android apps; the decimators add 20 dB, since stock's level comes from ADSP calibration we do not run |
+| Headphone jack | not started | 2026-11-09, devices-310, probe | The codec reports the jack (Headphone Jack, Mic Jack, an input device); no playback or capture route in the UCM profile. Reixo0's patches 0068 and on |
+| Mobile data | works | 2026-11-09, devices-310, probe | 5G on Iliad, APN iliad; pings over the data bearer alone |
+| SMS | works | 2026-11-09, devices-310, user | dmail |
+| Calls | works | 2026-11-08, devices-304, user | Incoming over VoLTE: rings, wakes the screen and shows Calls over the lock screen; answered from it |
+| Call audio | partial | 2026-11-08, devices-310, user / 2026-11-25, devices-399, probe | Two-way speech on speakers and speaker mic. After a reboot, the Voice Call profile loaded the stock Fluence echo canceller twice and returned to HiFi both times. Far-end echo on devices-399 awaits a listening test. |
+| VoLTE | works | 2026-11-09, devices-310, user | dmail registers IMS on Iliad; calls ring and connect over it |
+| GNSS | works | 2026-11-18, devices-393, Droidloom 0.1.0-46.3, probe | No kernel GNSS device: the modem's engine through dmail `Location1`, as on the 12R; the modem takes only the privileged client type (3). Its first cold start, sessions of 3 minutes or less, heard 1–6 satellites and made no fix. After that, beside the 12R: fix 24 s after starting, ±14 m, 19–22 satellites tracked, 10–13 used. An Android app (Droidloom's GNSS HAL) got ±7.6 m with 71 signals listed, 32 heard, 12 used. Not tried outdoors or with GeoClue |
+| NFC | ? | | No NFC device on perpetua |
+| Camera | partial | 2026-10-28, devices-155, user | Raw frames through CAMSS at 30 fps; colour orders checked on a chart. braun finds all four cameras; the Camera app is its client, untuned. Main OV50E40 4096x3072 over three C-PHY trios, focus through its DW9785 (OIS off) (user); front OV16A1Q 2304x1728 binned (Quad Bayer) (user); ultrawide OV50D40 4096x3072, a lens chip in the app (user). Auxiliary OV02F10 1600x1200 streams, not in the app. Before devices-155 a switch from the ultrawide to the main camera gave no frame about half the time (user): the stopped CSIPHY stayed out of reset. Now 12 of 12 such switches open, and main to ultrawide 6 of 6 |
+| Video decode | works | 2026-11-18, devices-393, probe | Iris with the phone's own `vpu40_2v.mbn` in the tail: H.264, HEVC, VP9 and AV1 at 1080p, HEVC and AV1 at 4K, and 10-bit HEVC and AV1 decode bit-exact against software through GStreamer's v4l2 decoders, 8 to 19 times real time. Idle, the codec suspends; on 2026-11-30 (devices-415) one suspend took a synchronous external abort in `iris_vpu_prepare_pc` and the phone reset (REMINDERS.md) |
+| Rotation | works | 2026-11-09, devices-310, probe | steinerd reports the accelerometer and gyroscope live |
+| Light and proximity | works | 2026-11-09, devices-310, probe | steinerd reports both live |
+| Compass and gyroscope | works | 2026-11-09, devices-310, probe | steinerd reports both live |
+| Fingerprint | works | 2026-11-09, devices-310, user | Goodix GUM5228 through fprintd and fingerprint-phonewave like the other phones, on the shared image: the lock PIN in the TEE's Gatekeeper and canonical secure storage, both from the package and turned on by the tail; Settings sets the PIN and adds a finger. Before: Goodix GUM5228, about 220 ms from touch to result, through fprintd and fingerprint-phonewave like the other phones; `/usr/lib/modules/<release>/fingerprint/sensor.conf` names the sensor. After an early lift, tries fail for about 5 s. The armed sensor's base-update requests get a base, as on stock |
+| Suspend | partial | 2026-12-04, devices-523, probe | s2idle (`mem_sleep_default=s2idle`), woken by the RTC; CX (`cxsd`, 83.1%) and DDR (`0xd4`, 83.5%) sleep across 180 s with cellular modem DRX active, XO (`aosd`) does not. Fixed `qcom_geni_serial` unclocked-register reset on resume, `drivers/pci/of.c` Root Port `WAKE#` GPIO 104 storm in D3cold (55k+ IRQs -> 0), UFS `spm_lvl=5`, Kaanapali ICC BCMs (`MC4`/`SH5`, drop `ACV` and `QUP0..4` keepalive), `LLCC_ISLAND1` `res_ways`, ADSP `smp2p-sleepstate`, and WCN7860 AOSS PDC (`S2J1`). Wi-Fi (D3cold) and Bluetooth resume cleanly; ~0.21 W (~55 mA, ~0.8%/hr, `voltage_ocv` -0.17 mV over 3 min). Nothing suspends the phone on its own yet (`70-phone-no-sleep.conf`) |
+| Cooling | works | 2026-11-09, devices-310, user | Fan from its lowest speed at 40 C to full at 80 C, a level every 2 C, from the prime core and GPU sensors; pump (AWP1921) on from 70 C, off below 65 C; each CPU cluster throttles from 90 C on any of its CPU, LLC and QMX sensors |
+| Denial | works | 2026-10-28, user | |
+| Native apps | works | user | Settings, Sensors |
+| Android apps | works | 2026-12-10, Droidloom 0.1.0-64.4, user | Droidloom from the image with the local Google apps package; the old Android storage restored with its apps. Media volume and screen brightness are the host's, both ways: an app's change moves the host's, and apps read the host's level (2026-11-26, Droidloom 0.1.0-49.15, probe). Findroid's player swipes move the host's backlight and volume; leaving the player gives the host its level back. Hardware KeyMint and Google RKP attestation work over `qcom-keymint.socket` (`keymaster64`, dual-boot safe filter) with `HybridTa` keeping existing local Keystore keys and host device identity (`Nubia/droidloom_nx809j/nx809j`) across reboots |
+| Shoulder triggers | works | 2026-11-25, devices-403, user | Two AW96205 as keys: "Left shoulder trigger" BTN_TL, "Right shoulder trigger" BTN_TR, set up from the stock register files in the tail. No game mapping yet |
+| RGB light | works | 2026-11-25, devices-403, user | AW22127: `rgb:trigger-left`, `rgb:trigger-right`, `rgb:fan-1` to `-4`, `rgb:logo`, `rgb:gamemode` as multicolor LEDs, with hardware patterns. No Settings page yet |
+| Flashlight | works | 2026-12-11, devices-544, user | PMH0101 flash controller (`yellow:flash-0`, `white:flash-1`) via `leds-qcom-flash` with in-place torch brightness updates and Denial's quick tile + slider |
+
+## aston: OnePlus 12R (SM8550)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-13, devices-362, user | `boot_b`; the boot log and the rescue screen show on the panel since devices-362 |
+| Display | works | user | |
+| Brightness | works | 2026-10-28, devices-73, user | |
+| Wake from screen off | works | user | Power key; also double tap |
+| GPU | works | user | Adreno 740 |
+| Touch | works | user | Synaptics TouchComm |
+| Keys | works | 2026-10-28, devices-73, user | |
+| Haptics | works | 2026-10-28, devices-73, user | hapticd |
+| Storage | works | | UFS |
+| USB device | works | probe | SSH over USB |
+| USB host | ? | | |
+| Video out (USB-C) | none | 2026-10-21, user | |
+| Charging | works | devices-61, probe | sc8517 in the kernel, SuperVOOC |
+| Battery | works | 2026-10-24, probe | bq28z610 |
+| Wi-Fi | works | devices-73, probe | WCN7850, ath12k; power save only while every screen is dark |
+| Bluetooth | works | 2026-10-28, devices-73, user | |
+| Speakers | works | 2026-11-13, devices-359, probe | 2x TFA9873, left and right checked (user, devices-42). From the move to the image (2026-11-05) to devices-359 the sound card did not start: the boot image lacked the audio topology |
+| Microphones | works | 2026-11-03, devices-224, probe | Mic1 and Mic2 record through PipeWire; the stall is fixed in linux-perpetua 9ba37ef1db70 |
+| Headphone jack | none | | |
+| Mobile data | works | 2026-10-25, probe | dmail, carrier DNS through resolved. On the image (since 2026-11-05) the modem had no IMEI and the network refused the phone until rmtfs served the OnePlus board block: both IMEIs valid on 2026-11-14, devices-363, probe (project, PCB and RF from the kernel since devices-363); data not tried again since |
+| SMS | works | 2026-10-21, user | dmail |
+| Calls | works | 2026-10-21, user | Outgoing and incoming, falls back to 3G |
+| Call audio | works | 2026-10-21, devices-51, user | Not tried since the microphone regression |
+| VoLTE | not started | | |
+| GNSS | partial | 2026-11-18, devices-363, Droidloom 0.1.0-46.3, probe | The modem's engine through dmail `Location1`, and GeoClue through dmail's NMEA socket (its demo client, with a test agent). By a window: warm fix in 5–21 s at ±100–280 m; with all assistance wiped and XTRA from dmail, 191 s at ±10 m on 11 satellites. Settings' Location page reads `Location1`. Android apps get positions through Droidloom's GNSS HAL (a test app's `gps` request, ±10 m, while dmail already had a fix; the broker took and released `Location1`). With dmail's `Satellites` and `Accuracies`, a test app's `GnssStatus` listener saw 62 signals, 36 heard, 15–16 used, L5 among them, with C/N0, elevation, azimuth and carrier frequency; fixes carry vertical and speed accuracy and `satellites=15` (Android shows satellite status only to foreground or exempted apps). Denial's GeoClue agent not tried on a phone |
+| NFC | ? | | |
+| Camera | partial | 2026-10-28, devices74 | IMX890 main, IMX355 ultrawide, S5K3P9 front; Camera app (user, 2026-10-22). No 50 MP mode. On braun: an IMX890 photo with `braunctl shot`; either camera reopens at once, and the S5K3P9 opens right after the IMX890, 6 out of 6, and the IMX890 right after the IMX355 or the S5K3P9, 12 out of 12. Before devices74 a reopen within a second of a close timed out in RPMh and stopped the phone: camss dropped its camera NoC votes while the CCI kept TITAN_TOP powered |
+| Video decode | works | 2026-10-28, devices-73, probe | Iris: H.264, HEVC and VP9 at 1080p decode bit-exact against software, 12 to 18 times real time. VP9 logs decode errors without losing frames. AV1 is listed, not tried |
+| Rotation | ? | 2026-11-14, devices-363, probe | BMI26x accelerometer through the ADSP since devices-363, which gave its SPI pins back to the sensor island; the screen's top edge is not checked yet |
+| Light and proximity | partial | 2026-11-14, devices-363, probe | Proximity (tcs3720) through hexagonrpcd and steinerd. The sensor core offers no standard ambient light, only OnePlus's raw channels (`wise_rgb`, `ambient_light_rear`) |
+| Compass and gyroscope | works | 2026-11-14, devices-363, probe | mmc56x3x magnetometer and BMI26x gyroscope through the ADSP; heading not checked against a real compass |
+| Fingerprint | works | 2026-11-05, devices-232, user | UFF driver through fprintd and fingerprint-phonewave like the other phones: Settings enrolls as the phone's user, behind the lock PIN, and it unlocks the phone, lit by the panel through `/dev/fp_illumination`. The boot image's tail names the sensor in fingerprint/sensor.conf. Needs Denial dev 0f47778 or later |
+| Suspend | not started | | |
+| Cooling | ? | | |
+| Denial | works | user | |
+| Native apps | works | user | Calls (calls mocked), Camera, Messages, Settings |
+| Android apps | works | 2026-11-08, Droidloom 0.1.0-30.8 + Denial r346, user | Droidloom; vibration through hapticd, the three cameras through braun, and app fingerprint prompts through Denial's reader and sensor mark, no Android window |
+
+## roadstr: Motorola Edge 70 (Eliza)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-04, devices-35, probe | Stock firmware W1WR36.39-115 from `modem_b` |
+| Display | works | 2026-11-04, devices-34, user | 120 Hz; boot console, then Denial, without a reset |
+| Brightness | works | 2026-10-28, devices-14, user | |
+| Wake from screen off | works | 2026-11-15, devices-378, user | Power key; also double tap. The panel powers off while blanked, as on stock, and the touch controller waits in gesture mode on its own supplies |
+| GPU | works | user | After a GPU hang, only a hard reboot recovers |
+| Touch | works | user | |
+| Keys | works | 2026-10-28, devices-14, user | |
+| Haptics | works | 2026-10-28, devices-14, user | hapticd |
+| Storage | works | | |
+| USB device | works | probe | SSH over USB |
+| USB host | ? | | |
+| Video out (USB-C) | none | | |
+| Charging | works | devices-12, probe | Back-temperature throttling |
+| Battery | works | 2026-11-04, devices-35, probe | |
+| Wi-Fi | works | 2026-11-15, devices-388, probe | WCN6750, ath11k. Joins at boot, 5180 MHz at 160 MHz HE and 2462 MHz; answers ARP and IPv6 from the LAN and takes its address from the router's announcements. Before devices-388 every broadcast and multicast frame was dropped: this firmware saves the MAC header without the security header behind it, so ath11k rebuilds that from MPDU start |
+| Bluetooth | works | 2026-10-28, devices-14, user | |
+| Speakers | works | 2026-11-15, devices-374, user | Two TFA9864 on the island I2S, through the shared UCM profile; the topology converts the 16-bit streams to the I2S port's 32-bit slots |
+| Microphones | works | 2026-11-15, devices-388, user | The bottom DMIC1, the only one PipeWire offers |
+| Headphone jack | ? | | |
+| Mobile data | works | 2026-11-15, devices-370, probe | dmail on Iliad, 5G: DNS through the carrier, 10 MB at 22 Mbit/s |
+| SMS | works | 2026-11-15, devices-370, user | Received |
+| Calls | partial | 2026-11-15, devices-370, user | An incoming call rings with VoLTE registered; answering not checked |
+| Call audio | not started | | |
+| VoLTE | partial | 2026-11-15, devices-370, probe | Registers on Iliad on 5G, mobile data up beside it; no call tried yet |
+| GNSS | ? | | |
+| NFC | ? | | |
+| Camera | partial | 2026-11-15, devices-387, user | Main S5KGNJ 4096x3072 over three C-PHY trios, ultrawide and front S5KJNS, all in the Camera app through braun, upright, untuned; the ultrawide is the 0.5x lens. The main camera focuses through its AK7377 (user, devices-386), the ultrawide through its DW9800S (user, devices-387); each motor answers only while its sensor is powered |
+| Video decode | works | 2026-12-08, devices-533, probe | Iris (`qcom,eliza-iris`, two-pipe VPU 3.3, `vpu30_2v.mbn` from `modem_b`, video-firmware 3.4 IRIS3_2P) with VPU 3.3 ops and `bus`/`xo`/`core` resets. Through FFmpeg's v4l2m2m codecs: H.264 (4.06x real time), HEVC and VP9 at 1080p, and AV1 at 720p decode bit-exact against software; the encoder makes H.264 at 1080p60 (3.94x real time) and native 1220x2712 at 60 fps (2.61x real time), and HEVC at 1080p30 (5.83x real time). Idle, both video GDSCs suspend cleanly and resume without errors; `modprobe -r qcom_iris` unloads cleanly |
+| Rotation | works | 2026-11-15, devices-370, user | icm456xx accelerometer through the ADSP |
+| Light and proximity | works | 2026-11-15, devices-370, user | stk3bfx through the ADSP |
+| Compass and gyroscope | works | 2026-11-15, devices-370, user | icm456xx and qmc6308 through the ADSP, with gravity and rotation vectors |
+| Fingerprint | works | 2026-11-05, devices-230, user | JIIOV JV0307, optical, through fprintd and fingerprint-phonewave like the other phones: Settings adds a finger and it unlocks the phone, lit by the panel through `/dev/fp_illumination`. Needs Denial dev 0f47778 or later |
+| Suspend | partial | 2026-11-19, devices-395, probe | s2idle round trip: Denial's idle suspend sleeps it, the RTC wakes it, and Denial suspends it again 30 s after that wake (Denial dev f7ca3d3, on devices-388). Since devices-394 the USB GDSCs stay in retention, so the USB controller resumes and USB networking answers after an RTC wake from s2idle; deep round-trips the same way. Since devices-395 system suspend powers UFS down with the link off, as on SM8550, because the UFS PHY keeps no state; resume starts the link cleanly. Wi-Fi reconnects. The image keeps suspend off |
+| Cooling | works | devices-12, probe | battmgr cooling device, checked with emulated temperatures |
+| Denial | works | user | |
+| Native apps | works | 2026-10-28, devices-14, user | |
+| Android apps | works | user | Droidloom with its power HAL |
+
+## iceland: OnePlus Pad 4 (SM8850)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-11, devices-337, user, probe | The shared image on `denial`; shared init_boot, whose rescue fastboot writes this slot's `boot` and `init_boot` |
+| Display | works | 2026-12-09, devices-538, probe; 2026-11-12, devices-358, probe; 2026-11-11, devices-337, user, probe | NT36536, both DSI links, DSC 1.2. Taken over from the bootloader as it runs: the timing engine counts on at 120 frames a second through the kernel's start, no frame lost on two boots. Denial then runs it at 144 Hz. A first mode other than the bootloader's restarts the links cleanly (devices-357, console forced to 144 Hz). The refresh rate moves between 144, 120, 60 and 30 Hz without a modeset, in every direction, with no DSI errors (devices-538; before it every switch to or from 144 Hz froze the picture) |
+| Brightness | works | 2026-10-28, devices-14, user | |
+| Wake from screen off | works | 2026-11-12, devices-349, user | Power key; also double tap. The panel stays powered while blanked, as on stock, and its touch controller waits in gesture mode |
+| GPU | works | user | Adreno 840 |
+| Touch | works | user | |
+| Keys | works | 2026-10-28, devices-14, user | |
+| Haptics | none | | |
+| Storage | works | | |
+| USB device | works | probe; 2026-12-02, devices-465, user | SSH over USB. SuperSpeed (linux-perpetua PR 76): 5 Gbps on a long cable, about 1.1–1.6 Gbit/s through SSH, both plug orientations, after an s2idle round trip, and after a monitor without a reboot |
+| USB host | works | 2026-12-05, devices-525, user, probe | A mouse, then a monitor, then the mouse again without a reboot; after a monitor, a computer on the cable gets SuperSpeed again (the USB controller is fully reset at the first attachment after a host session). A USB-C hub with a mouse and Ethernet that also powers the tablet works, and again after reconnecting it (reported by another Pad 4 owner). Not tried yet: a monitor through a dock |
+| Video out (USB-C) | works | 2026-10-15, user; 2026-12-02, devices-465, user | DisplayPort; 2560×1440 at 280 Hz with USB at SuperSpeed |
+| Charging | works | 2026-11-11, devices-337, user; 2026-11-03, devices-225, probe | SuperVOOC at 51–55 W on both SC8547D pumps (OnePlus 80 W adapter, 35 to 38 % in 2 min, battery connector 48 °C); 14.7 W from a 5 V wall charger; USB-PD chargers raised to 9 V at what the charger offers there, at most 3 A (2026-11-26, devices-408: 45 W charger, 8.84 V × 2.4 A, about 21 W in, battery +4.0 A at 55 %, battery connector under 33 °C; the old 1.5 A gave 13.2 W) |
+| Battery | works | 2026-11-11, devices-337, user | |
+| Wi-Fi | works | 2026-11-06, devices-243, user, probe | ath12k. The country set in Settings reaches the WCN7860 (`iw reg get`: phy#0 IT). Joins its saved 5180 MHz network at boot, 160 MHz EHT 2x2. The chip runs on one MAC (`qcom,no-dbs`): with DBS its scans missed 5180–5320 MHz (REMINDERS) |
+| Bluetooth | works | 2026-10-28, devices-14, user | |
+| Speakers | works | 2026-10-28, devices-14, user | ADSP from modem_b since devices-235: sound card up, probe |
+| Microphones | works | 2026-09-30, probe | |
+| Headphone jack | ? | | |
+| Mobile data | none | | Wi-Fi model |
+| SMS | none | | |
+| Calls | none | | |
+| Call audio | none | | |
+| VoLTE | none | | |
+| GNSS | ? | | |
+| NFC | none | | |
+| Camera | partial | 2026-11-11, devices-344, user, probe | Rear SmartSens C658 4160x3120 on CSIPHY4 and front D154 3264x2448 on CSIPHY5, RAW10 over four lanes. braun finds both and opens each 10 of 10 times; the Camera app shows both, untuned (user). Photos are landscape as the panel. Both send BGGR: as RGGB, orange came out blue on the rear and blue red on the front (user). Rear: text comes out upright and unmirrored; gain steps 1.5x to 6x within 4 %. Front: orientation and mirroring right (user). Not checked: rear gains of 8x and above. No focus: the rear lens actuator is not driven |
+| Video decode | works | 2026-11-18, devices-392, probe | Iris (`/dev/video0`) with the tablet's own `vpu40_2v.mbn` in the tail: H.264, HEVC, VP9 and AV1 at 1080p, HEVC and AV1 at 4K, and 10-bit HEVC and AV1 decode bit-exact against software through GStreamer's v4l2 decoders (with `ffmpeg-denial` from `image/recipes` in place of Arch's ffmpeg, FFmpeg's v4l2m2m decoders do all of these bit-exact too, 10-bit included, and hand out dma-buf frames: Firefox 160 plays H.264 and HEVC, 8- and 10-bit, on Iris; VP9 and AV1 it gives to its bundled FFmpeg), 8 to 20 times real time. AV1 in MP4 through GStreamer loses its first frame: GStreamer hands the decoder the av1C box first; a raw OBU stream loses none. APV needs driver work. Idle, the codec suspends |
+| Rotation | works | 2026-11-11, devices-322, user | steinerd, with the tail's `steinerd/top` naming the sensor axis at the screen's top edge |
+| Light and proximity | works | 2026-11-11, devices-322, user | stk36c01; light tested by the user, proximity answers (probe) |
+| Compass and gyroscope | works | 2026-11-11, devices-322, probe | steinerd: bmi3x0 accelerometer and gyroscope, ak0991x magnetometer, bu52053nvx hall |
+| Fingerprint | none | | |
+| Suspend | partial | 2026-11-12, devices-349, user | s2idle, the default, sleeps until the RTC wakes it (306 s, woken by an alarm Droidloom's Android set) or a double tap does (the touch interrupt wakes it and the screen comes on). Wi-Fi comes back after resume. deep returns at once from the firmware (it rebooted the tablet on devices-14). Nothing suspends the tablet on its own: the image turns suspend off |
+| Cooling | partial | 2026-11-12, devices-353, probe | Throttles on an estimate of the case, held at 45 °C by the power allocator, one clock step a cycle. Under a GPU burn and eight busy CPU threads it held 44.8 to 45.2 °C for four minutes, the GPU between 222 and 382 MHz. With the battery connector thermistor in the estimate (devices-353), charging held it over 45 °C in a game menu and the GPU at 160 MHz (user: lagging hard); devices-354 estimates from the board (40 %), subboard (40 %) and skin (20 %) thermistors, not yet tried. The XO thermistor throttles fully from 78 °C, the SoC from 105 °C. Not checked: the estimate against a thermometer on the case |
+| Denial | works | 2026-11-11, devices-337, user | The published image's `denial` package (0.6.3), on the `denial` partition |
+| Native apps | works | 2026-10-28, devices-14, user | |
+| Android apps | works | 2026-11-12, devices-354, Droidloom 0.1.0-33.4, user | Droidloom with the Google apps package. Minimizing and restoring a game quickly, again and again, never leaves it frozen |
+| Pen | partial | 2026-12-02, devices-470, probe | The Stylo Pro is an OPP stylus: the NT36536 emits a 20-byte timing block after the stylus enable (`pen_uplink`) and takes the downlink commands; stylus-link passes the block to the pen over Bluetooth and its pressure and barrel button into the pen input device. The MT5806 stylus charger (`mt5806-stylus`) probes and finds its firmware (0x20022) current; accessory-pair pairs the pen when it docks. Not checked with a pen yet: drawing, pressure, button, charging |
+| Keyboard cover | works | 2026-12-02, devices-467, user | The pogo-pin keyboard: linux-perpetua oneplus-pogo-kbd on the QUP3 SE4 UART. Keys and touchpad work; the keyboard sends them only once the tablet asks for its serial number and version after its power-up frame. Backlight at `serial0-0::kbd_backlight` (0 to 100); battery and caps lock not checked |
+| NPU (CDSP) | works | 2026-12-08, devices-534, probe | The CDSP boots at start from the stock `modem_b` (`cdsp.mdt`, as the ADSP), and the `fastrpc` package (not in the image yet) starts cdsprpcd with the stock shells from `dsp_b`. Upstream FastRPC's calculator, hap_example and multithreading tests pass on an unsigned process. Qualcomm's QNN HTP runtime (QAIRT 2.44, not shipped) runs FP16 and INT8 convolutions on the v81 NPU as accurately as the CPU (INT8 0.73 ms per 16-channel 3x3 layer at 720p): denial-gaming `tests/npu/qnn-conv.c` |
+
+## tb373fu: Lenovo Idea Tab Pro (MT6897)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-12-11, devices-131, user, probe | Shared Phonewave image on `userdata` with shared `init_boot_b` and `boot_b` (erofs tail + AVB footer via `boot/build-boot.sh`) |
+| Display | works | 2026-12-12, devices-145, user | Own mediatek-dpu, 2944x1840 at 120 Hz (preferred) and 60 Hz (`B2=0x91, B3=0x40`, wider horizontal blanking required by the NT36532 TDDI for active stylus decoding; 144 Hz cannot carry pen frames) |
+| Brightness | works | devices-14, probe | 2x SGM37604A |
+| Wake from screen off | works | 2026-12-12, devices-143, user | Power key (MT6363 SPMI PMIC wake) and power-button fingerprint unlock |
+| GPU | works | 2026-12-11, devices-127, user, probe | Panthor (`arm/mali/arch11.8/mali_csffw.bin` in tail); panvk needs `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1` |
+| Touch | works | devices-43 | Fingers |
+| Keys | works | devices-47 | Power and volume |
+| Haptics | none | | |
+| Storage | works | | UFS |
+| USB device | works | probe | High speed only; SSH over USB (`10.77.71.2`) |
+| USB host | not started | | |
+| Video out (USB-C) | works | 2026-12-12, devices-157, user, probe | USB-C DP Alt Mode (`mt6375` TCPC dual-role + 5 V OTG boost via `upm6720` pass-FET, `fsa4480` SBU mux, `usb-dp-selector`, MT6897 `dp-tx@11e10000`, `OVL2_2L` + `OVL6_2L` -> `MERGE0` (`1PI_2PO`) -> `DP_INTF0` (`1T2P`) + `TVDPLL`/`MUX_DP`, ATF SMC unmute); verified 2560x1440 up to 240 Hz (4-lane HBR3 8.1 Gbps, dual-pipe above 600 MHz) in both normal and flipped cable orientations concurrently with the internal 2944x1840 at 120 Hz panel |
+| Charging | works | 2026-12-11, devices-131, probe | MT6375 MFD + TCPCI + buck charger (`i2c5`) with UPM6720 VBUS OVP pass gate (`bq25980` passive mode, `0x65` on `i2c10`, 14 V VAC OVP); negotiates 9 V / 3 A USB-PD (8.91 V x 1.42 A, ~12.6 W in, ICHG 3.15 A, CV 4.50 V); UPower reports charging state and rate cleanly |
+| Battery | works | 2026-12-11, devices-131, probe | mm8013 (`current_now` sign fixed to Linux `power_supply` ABI: positive charging, negative discharging) |
+| Wi-Fi | works | 2026-12-11, devices-135, user, probe | MT6637 (`mt7921-soc`) on 5 GHz (5500 MHz); connects on first attempt at boot (~24 s) and reconnects in ~0.5 s with zero `4WAY_HANDSHAKE_TIMEOUT` failures after syncing `UPDATE_STA_RECORD` (`STA_STATE_3`) on `MCU_EVENT_ACTIVATE_STA_REC` (`0x0c`) |
+| Bluetooth | works | 2026-12-11, devices-140, probe | MT6637 BGFSYS (`btmtksoc`) over consys EMI BEIF using LK-preloaded `connsys_bt_b`; autoloads at boot, discovers BLE/BR-EDR devices, and power-cycles cleanly while Wi-Fi is connected |
+| Speakers | works | 2026-12-12, devices-165, user, probe | Quad JBL AW88394 smart speaker amps (`i2c6`, `0x34`-`0x37`, stock vendor `aw883xx_acf_gyt.bin` bound to `aw88395_acf.bin`) fed by MT6897 AFE `DL0` -> `ETDM_OUT4` (4-slot 32-bit 48 kHz `DSP_B` TDM with `ETDM_IN4` cowork) through the shared `alsa-ucm-phonewave` profile (`mt6897_mt6368/tb373fu-audio`); AFE and `audio` power domain suspend to `off-0` when idle |
+| Microphones | works | 2026-12-12, devices-165, probe | Dual analog MEMS mics (`AIN0` + `AIN2`, DCC bias) through MT6368 PMIC codec (`vaud18` + MT6685 `XO_BBCK5` DCXO clock) over calibrated MTKAIF P2 -> MT6897 AFE `ADDA_UL0` -> `VUL0`; independent stereo capture and full-duplex playback+capture verified through PipeWire |
+| Headphone jack | ? | | |
+| Mobile data | none | | Wi-Fi model |
+| SMS | none | | |
+| Calls | none | | |
+| Call audio | none | | |
+| VoLTE | none | | |
+| GNSS | ? | | |
+| NFC | ? | | |
+| Camera | not started | | |
+| Video decode | not started | | |
+| Rotation | works | 2026-12-11, devices-140, probe | ICM-42607P (`spi7`) via Linux IIO and `steinerd`; reports live acceleration and `Orientation=normal` in landscape |
+| Light and proximity | partial | 2026-12-11, devices-140, probe | TCS3701 (`i2c-gpio` on GPIO 171/172) reports live ambient light (lux) through `steinerd`; tablet has no physical proximity window (`Near=false`) |
+| Compass and gyroscope | partial | 2026-12-11, devices-140, probe | ICM-42607P gyroscope reports live via `steinerd`; no magnetometer on AP buses |
+| Fingerprint | works | 2026-12-12, devices-143, user, probe | Goodix GF3626 capacitive power-button sensor over SPI1 via Beanpod iSEE 5.10 FF-A TEE (`beanpod-daemon`, `beanpod-gatekeeper.socket`, `gf3626-resident.service`, `libfprint-phonewave` `uff` driver) with stock `super/vendor_b` TAs and `libgf_hal.so` ML weights mounted read-only in early userspace; hardware Gatekeeper PIN enroll/verify, fingerprint enrollment, and screen-off unlock verified in hand (0 IRQs/s idle) |
+| Suspend | not started | | |
+| Cooling | works | 2026-12-12, devices-158, probe | MT6897 firmware-initialized LVTS (`lvts_mcu` + `lvts_ap`, 14 calibrated CPU/DSU/SoC thermal zones reading `30.5-33.7 C` idle) bound to `cpufreq-cpu0/4/7` and `devfreq-13000000.gpu` cooling devices (80-85 C passive, 95 C hot, 105 C critical); verified active throttling (`cdev3=4` at 89.6 C peak) and clean recovery under CPU7 load |
+| Denial | works | user | |
+| Native apps | works | | Settings, through panvk |
+| Android apps | ? | | |
+| Pen | works | 2026-12-12, devices-145, user, probe | Novatek NT36532 (`NVTCapacitivePen`) with Lenovo Tab Pen Plus: hover, contact, transformed coordinates across all corners, 4096-level pressure (0-4095), transformed 2-axis tilt, and screen-off/wake resume verified live (`novatek,pen-enable-cmd = [7b 01]`, 120 Hz panel timing); pen's BLE shortcut button is separate from the digitizer |
+| CPU frequency | works | 2026-12-11, devices-140, probe | mediatek-cpufreq-hw; scales down to 480-600 / 400 / 400 MHz at idle (~0.2% total CPU, ~0.77 W system draw screen off) after fixing MT6363 SPMI 1,750 Hz IRQ storm, `steinerd` 468/s socket loop, and disabling unused `vaud18`/`mt6368_vaux18` rails; PSCI deep CPUidle remains unconfigured (TF-A requires vendor MCUPM/SPM LPM) |
+| Cover sensor | not started | | |
+
+## pudding: Xiaomi 17 (SM8850)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-01, devices-198 | `boot_b` and `init_boot_b`; Arch on its own partition beside Android on slot A |
+| Display | works | 2026-11-01, devices-191, user | Xiaomi P3 OLED, our panel driver, 120 Hz, DSC |
+| Brightness | works | 2026-11-02, devices-217, user | |
+| Wake from screen off | works | 2026-11-01, devices-210, user | Power key; also double tap. The touch controller stays in gesture mode with the screen off |
+| GPU | works | 2026-11-01, devices-181, user | Adreno 840: freedreno GLES 3.2, desktop GL 4.6 |
+| Touch | works | 2026-11-01, devices-196, user | Synaptics S3910 with Xiaomi's THP firmware: the driver finds the fingers in raw frames; 265 Hz |
+| Keys | works | 2026-11-01, devices-203, user | Power and volume down (PMIC), volume up (gpio-keys) |
+| Haptics | works | 2026-11-01, devices-203, user | PMIH0108 HAP530, qcom-spmi-haptics, hapticd |
+| Storage | works | | UFS |
+| USB device | works | probe | SSH over USB |
+| USB host | ? | | |
+| Video out (USB-C) | ? | | |
+| Charging | partial | 2026-11-02, devices-217, probe | Charges from a USB-PD wall charger (PPS offered) at a flat 0.5 A into the battery; no fast charging |
+| Battery | works | 2026-11-01, devices-207, user | bq27z561 fuel gauge (bq27xxx); Settings shows charge, capacity and cycles |
+| Wi-Fi | works | 2026-11-01, devices-202, probe | WCN7860, ath12k; country from `/etc/conf.d/wireless-regdom` (IT: 2.4, 5 and 6 GHz). Joined a 5 GHz network on devices-198 (user) |
+| Bluetooth | works | 2026-11-02, devices-220, probe | WCN7860 with Xiaomi's Brahma firmware; finds 15-17 devices nearby; this computer's adapter heard at -33 dBm and hears the phone at -24 dBm; radio-addr gives the address |
+| Speakers | works | 2026-11-02, devices-217, user | Two CS35L43, top left and bottom right; stock speaker protection with the factory calibration; PipeWire |
+| Microphones | not started | | |
+| Headphone jack | ? | | |
+| Mobile data | works | 2026-11-01, devices-203, probe | dmail at boot, IPA; Iliad 5G NSA (LTE B3 + NR leg during transfers), shown as 5G as on Android; 20 MB at 1.0 MB/s, stock Android 1.46 MB/s at the same spot |
+| SMS | works | 2026-11-02, devices-217, user | dmail |
+| Calls | ? | | |
+| Call audio | ? | | |
+| VoLTE | ? | | |
+| GNSS | ? | | |
+| NFC | ? | | |
+| Camera | not started | | |
+| Video decode | not started | | No Iris for Kaanapali |
+| Rotation | works | 2026-11-02, devices-217, user | steinerd |
+| Light and proximity | works | 2026-11-01, devices-211, user | Goodix glsx light, proximity; steinerd; Sensors app |
+| Compass and gyroscope | works | 2026-11-01, devices-211, user | steinerd: lsm6dsv accelerometer and gyroscope, qmc6309h magnetometer; Sensors app |
+| Fingerprint | ? | | |
+| Suspend | ? | | |
+| Cooling | ? | | |
+| Denial | works | 2026-11-01, user | |
+| Native apps | works | 2026-11-01, user | Settings joins Wi-Fi |
+| Android apps | ? | | |
+
+## erhai: OnePlus Pad 3 (SM8750)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-17, devices-71, user, probe | The shared image on `userdata`; shared init_boot, whose rescue fastboot writes this slot's `boot` and `init_boot` |
+| Display | works | 2026-12-03, devices-145, user, probe | Bonded dual XN242, both DSI links, DSC 1.2, 30–144 Hz over the quad-pipe path; bootloader stream taken over seamlessly. Stepped hardware AVR/VRR via DPU `INTF_AVR_*` (`avr_step_lines=vtotal`) + DSI `AVR_SUPPORT_ENABLE` (`vrr_capable=1`) + EDID 1.4 (`0xFD` Display Range Limits 30–144 Hz): Denial scales live refresh (120→60→30→120 Hz) and idle floor to 30 Hz (`from_edid=true`), saving ~1 W+ at fixed brightness with 0 underruns and intact NT36536 touch/pen sync; NT36536 CABC (`off`/`ui`/`still`/`moving`) exposed via panel debugfs (modulates KTZ8868 `PWM2DIG` 2047→1926, ~150 mW saved in `moving`) |
+| Brightness | works | 2026-11-17, devices-71, user | KTZ8868 backlight |
+| Wake from screen off | works | 2026-11-17, devices-71, user | Power key |
+| GPU | works | 2026-11-17, devices-71, user, probe | Adreno 830 (Turnip) |
+| Touch | works | 2026-11-17, devices-71, user | NT36536 on SPI4, the in-tree Novatek driver |
+| Keys | works | 2026-11-17, devices-71, user | |
+| Haptics | none | | No vibration motor: the PMIH0108's HAP530 is disabled in every erhai device tree |
+| Storage | works | 2026-11-17, devices-71, probe | UFS |
+| USB device | works | 2026-11-17, devices-71, probe | SSH over USB, 10.77.71.2. Data over Type-C while SuperVOOC holds D+/D- (the wcd939x mux): untested |
+| USB host | works | 2026-12-08, devices-151, user, probe | dwc3 role-switches to host on a UFP connect (a Wooting Two HE keyboard enumerates at full speed, its keyboard and mouse interfaces register as input devices) and back to device when a host is plugged in; OTG VBUS control (`qcom_battmgr`, linux-perpetua #98) powers bus-powered USB-C hubs and 5 Gbps SuperSpeed hub devices (GbE, storage, HID, USB audio) over USB3+DP docks |
+| Video out (USB-C) | works | 2026-12-08, devices-151, user, probe | DisplayPort over Type-C, including simultaneous USB 3.1 + 2-lane DP (Pin Assignment D) and PD fast charging on wall-powered DRP docks (Anker 575), cold-boot and hot-replug without bootloader DSC takeover underruns (linux-perpetua #98) |
+| Display audio (USB-C) | works | 2026-12-08, devices-151, user | DisplayPort: while a display is connected it is available as the External display output, and sound moves back to the speakers when it is unplugged. 48 kHz, 16 bit, stereo. Needs the kernel's dp-dai-link (linux-perpetua #98) and a boot image whose topology is built from `devices/erhai/audio/topology` |
+| Charging | works | 2026-12-03, devices-141, user, probe | 80 W SuperVOOC (sc8547_svooc, the stock charge strategy), 9 V / 3 A (~26 W) USB-PD via qcom_battmgr, and the pogo dock's stylus charger (cps8601) |
+| Battery | works | 2026-11-17, devices-71, user, probe | qcom_battmgr over pmic_glink, the data from the stock charger firmware |
+| Wi-Fi | works | 2026-11-17, devices-71, user, probe | WCN7860, ath12k |
+| Bluetooth | works | 2026-11-17, devices-71, user | WCN7860, hci_qca; the docked accessories pair by accessory-pair |
+| Speakers | works | 2026-11-17, devices-71, user | Six AW88261 over the stock TDM back end; the ADSP's MFC mixes the channels |
+| Microphones | works | 2026-11-17, devices-71, user | WCD9395: the main mic, the DMIC endfire pair, the digital mic, the USB-C headset's mic |
+| Always-on speech gating (LPI) | works | 2026-12-08, devices-157, user, probe | `services/audio/lpi-gate` over `/dev/q6apm-lpi` (linux-perpetua #99) on WCD9395 AMIC5 (`VA_CODEC_DMA_TX_0`, 16 kHz mono): runs Qualcomm `QC_ACD` + stock `speech.eai` in LPASS Island SW-AAD mode, wakes `s2idle` on speech (`adsp_island` 99.8%, `cxsd`/`ddr` 99.2%, ~0.23%/hr drain), and hands off `MultiMedia5` (`plughw:0,4`) to downstream wakeword/ASR clients. Requires the unit's own stock ACDB blobs (`acd_open.bin`, `acd_cfg.bin`) and `speech.eai` copied into `/var/lib/lpi-gate` by hand (no package installs them) |
+| Headphone jack | works | 2026-11-17, devices-71, user | USB-C analog (the WCD9395's HPH); no 3.5 mm |
+| Mobile data | none | | Wi-Fi model |
+| SMS | none | | |
+| Calls | none | | |
+| Call audio | none | | |
+| VoLTE | none | | |
+| GNSS | ? | | |
+| NFC | none | | |
+| Camera | works | 2026-11-17, devices-71, user, probe | Rear SmartSens C658 on CSIPHY4 (autofocus driven, GT9772) and front D154 on CSIPHY5, both turned upright |
+| Video decode | works | 2026-11-22, devices-73, probe | Iris (`/dev/video0`) with the tablet's own `vpu35_4v.mbn` in the tail: H.264, HEVC, VP9 and AV1 at 1080p and 10-bit HEVC decode bit-exact against software through FFmpeg's v4l2m2m decoders (`ffmpeg-denial` 9.1), 12 to 15 times real time; Firefox 160 plays 1080p60 H.264 and HEVC on Iris with hardware WebRender, 0 and 1 of 718 frames dropped. The encoder (`/dev/video1`) makes H.264 and HEVC at 1080p; through FFmpeg it hangs at 1440p and crashes at 4K. Idle, the codec suspends |
+| Rotation | works | 2026-11-17, devices-71, user | steinerd; the tail's `steinerd/top` `+x` (derived from the stock ORIENTATION_270), confirmed by rotating the tablet |
+| Light and proximity | works | 2026-11-17, devices-71, user | stk3b6x |
+| Compass and gyroscope | works | 2026-11-17, devices-71, user, probe | steinerd: bmi3x0, mxg4300, bu52053nvx hall |
+| Fingerprint | none | | |
+| Suspend | works | 2026-12-03, devices-145, user, probe | s2idle enabled (`s2idle`), round trips reliably with 99.9%+ CX collapse & DDR (`0xd4`) low-power residency, UFS `spm_lvl=5`, WCN7860 stock AUTO/LPM rails + automatic WLAN power-off in D3cold (`pci_host_common_d3cold_possible` endpoint-only wakeup fix), `clk-rpmh` active-only sleep vote fix, and `steinerd` `PrepareForSleep` sensor pause (0 `adsp_island` wakeups). Steady-state unplugged drain ~0.23%/hr (`voltage_ocv` -0.30 mV over 10 min with Keyboard + Stylo 2 docked) |
+| Cooling | works | 2026-11-17, devices-71, user | The image's user-space thermal governor |
+| Denial | works | 2026-11-17, devices-71, user | The published image's `denial` package, on `userdata` |
+| Native apps | works | 2026-11-17, devices-71, user | |
+| Android apps | works | 2026-11-17, devices-71, user | Droidloom |
+| Pen | works | 2026-11-17, devices-71, user | The NT36536's pen; the 144 Hz pen mode is not in the panel's firmware |
+| Keyboard cover | works | 2026-11-17, devices-71, user | The pogo-pin keyboard; the top row mapped over Bluetooth |
+
+## oriole: Google Pixel 6 (gs101)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-18, perpetua 54b11399ccc0, user, probe | The shared image on `userdata`; `boot_b` carries the shared early userspace as its ramdisk (no init_boot partition), the modules' tail after it |
+| Display | works | 2026-11-16, oriole branch, user | exynosdrm takes over from the bootloader, 1080x2400 at 60 and 90 Hz |
+| Brightness | works | 2026-11-16, oriole branch, probe | Panel backlight 0-2047 |
+| Wake from screen off | ? | | Blanking works; the power key not tried |
+| GPU | works | 2026-11-16, oriole branch, user | Panfrost; Mali-G78 entry in mesa-denial |
+| Touch | works | 2026-11-16, oriole branch, user | STM FTS5 on SPI |
+| Keys | untested | | gpio-keys registers |
+| Haptics | works | 2026-11-21, devices-31, user | CS40L25A on cs40l25, its DSP firmware and wavetable from the tail; hapticd plays timed vibrations and the stored tick, click, heavy-click and texture-tick (the tail's hapticd/config.json, stock's mapping). Denial's taps are still timed 15 ms vibrations, weak on this motor, until it asks for the stored effects |
+| Storage | works | 2026-11-16, oriole branch, probe | UFS |
+| USB device | works | 2026-11-17, oriole branch, probe | ECM networking |
+| USB host | not started | | |
+| Video out (USB-C) | ? | | |
+| Charging | partial | 2026-11-15, oriole branch, probe | Default USB 500 mA and USB-PD 9 V; the 9 V rate not measured |
+| Battery | works | 2026-11-15, oriole branch, probe | max17042 |
+| Wi-Fi | partial | 2026-11-17, oriole 55bb88f0, probe | BCM4389 on brcmfmac: WPA2 and WPA3 on 2.4 and 5 GHz, 80 to 170 Mbit/s; US only so far, no 6 GHz |
+| Bluetooth | not started | | |
+| Speakers | works | 2026-11-27, devices-903 + oriole-aoc, user | Two CS35L41 on the AoC's TDM_0, the earpiece (top, left) and the loudspeaker (bottom, right); stock speaker protection with the factory calibration and stock levels, set up by the tail's oriole-speakers; PipeWire through the shared UCM profile. The earpiece alone as an Earpiece device, as stock's handset path (2026-11-28, user) |
+| Microphones | works | 2026-11-27, devices-903 + oriole-aoc, user | The three PDM mics through the AoC, as stock records them: spatial module (stereo), DC blocker, 22 dB record gain; PipeWire through the shared UCM profile |
+| Headphone jack | none | | |
+| Mobile data | works | 2026-12-05, linux-perpetua#92, probe | dmail over SIT on the shannon driver: Verizon LTE, IPv4 and IPv6 on cid 2 (cid 1 is the IMS PDN), DNS through resolved, 51/4.9 Mbit/s |
+| SMS | works | 2026-12-05, linux-perpetua#92, user | Sent and received over IMS on Verizon; over SIT where the network has circuit-switched service (not tried). MMS: a picture received and shown on Verizon (2026-12-07, user); sending MMS not done |
+| Calls | works | 2026-12-06, linux-perpetua#92, user | Outgoing and incoming over VoLTE on Verizon, DTMF, hold and resume; their audio is the Call audio row |
+| Call audio | works | 2026-12-06, linux-perpetua#91 and its speaker feedback series, user | The AoC carries the call with stock's speech processing and tunings: earpiece and loudspeaker, no echo on either (the amplifiers' feedback reaches its echo canceller), the volume keys step its 7 levels. Bluetooth and wired headsets not done |
+| VoLTE | works | 2026-12-06, linux-perpetua#92, user | The modem's IMS stack registers on Verizon about a second after its PDN, and carries the calls; APN "ims" for any SIM unless dmail's carriers.toml says otherwise |
+| GNSS | works | 2026-12-07, linux-perpetua#95 (BCM47765 driver), user | The Broadcom BCM47765 through dmail `Location1`, not the modem: dmail boots it (2.4 s) and runs its on-chip engine. By a window, cold start: first fix in 142 s at ±36 m, ±13 m a few seconds later, 5 satellites used of 9 heard (GPS L1 and L5, GLONASS), a fix every second. GeoClue through dmail's NMEA socket: its demo client (with the demo agent) started the session and got GPS fixes (first in 95 s by the window); GeoClue reports ±3 m from HDOP where dmail says ±48 m. The session ends once GeoClue lets go. Every start is a cold start (no assistance, no saved state). Android apps and outdoors not tried |
+| NFC | not started | | |
+| Camera | not started | | |
+| Video decode | not started | | |
+| Rotation | works | 2026-11-26, devices-44 + oriole-aoc, user | steinerd on USF (the AoC): portrait and landscape followed |
+| Light and proximity | works | 2026-11-26, devices-44 + oriole-aoc, user | steinerd on USF: TMD3719 light (lux) and proximity, near when covered |
+| Compass and gyroscope | works | 2026-11-26, devices-44 + oriole-aoc, probe | steinerd on USF: LSM6DSR gyroscope, heading from the AoC's rotation vector; factory calibration from persist |
+| Barometer, steps and motion gestures | works | 2026-11-27, devices-45 + oriole-aoc, user | steinerd on USF: ICP10101 pressure (986 hPa indoors), the AoC's step counter, pickup, double twist and significant motion as D-Bus signals |
+| Fingerprint | works | 2026-11-20, devices-26, user | Goodix G6 under the display, driven by Trusty's g6.app through tee-fp (linux-perpetua#57); enroll, unlock from a dark screen, other fingers rejected; the panel lights the circle while it scans. The PIN is kept in Trusty's Gatekeeper |
+| Suspend | not started | | |
+| Cooling | works | 2026-11-16, oriole branch, probe | TMU zones for the CPU clusters and the GPU; throttling tried with emulated temperatures |
+| Denial | works | 2026-11-18, perpetua 54b11399ccc0, user | The image's setup, then the home screen; the CPUs at full speed with linux-perpetua#43 |
+| Native apps | partial | 2026-11-16, oriole branch, user | Settings and Welcome open; laggy |
+| Android apps | ? | | |
+| CPU frequency | works | 2026-11-15, oriole branch, probe | cpufreq-dt, schedutil |
+
+## barbet: Google Pixel 5a (SM7250)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-21, perpetua 328f3b32e09b, probe | `boot_b`; UFS root, systemd running with no failed units |
+| Display | works | 2026-11-21, perpetua 328f3b32e09b, user | Samsung SOFEF01, 1080x2400 at 60 Hz; the panel lights on a power-button wake and Denial appears |
+| Brightness | ? | | |
+| Wake from screen off | works | 2026-11-17, 7.3.0+ #10, user | Power key; the panel blanks after the 30 s DPMS timeout |
+| GPU | works | 2026-11-21, perpetua 328f3b32e09b, probe | Adreno 620; the GMU firmware loads |
+| Touch | works | 2026-11-21, perpetua 328f3b32e09b, user | ST FTS over SPI |
+| Keys | works | 2026-11-17, 7.3.0+ #10, probe | Power and volume |
+| Haptics | untested | | TI DRV2624 |
+| Storage | works | 2026-11-21, perpetua 328f3b32e09b, probe | UFS |
+| USB device | works | 2026-11-21, perpetua 328f3b32e09b, probe | USB NCM networking, high speed |
+| USB host | ? | | |
+| Video out (USB-C) | ? | | |
+| Charging | works | 2026-11-21, perpetua 328f3b32e09b, probe | USB powered; the battery reported full at 100 % |
+| Battery | partial | 2026-11-17, 7.3.0+ #10, probe | Voltage-derived estimate, 4.43 V; no coulomb counter |
+| Wi-Fi | works | 2026-11-21, perpetua 328f3b32e09b, probe | WCN3990 behind the modem; `wlan0` DHCP and SSH |
+| Bluetooth | not started | | The WCN3990 patch and NVM are in the tail; the controller answers only after the WLAN has powered the combo chip (issue #10) |
+| Speakers | partial | 2026-11-27, perpetua d677c5774d62, probe | The TAS2562 route is in the UCM profile; with the ADSP up (started by hand) a 1 kHz tone plays on `hw:0,1`. The image still needs the ADSP start (issue #10) |
+| Microphones | partial | 2026-11-27, perpetua d677c5774d62, probe | The RT5514P route is in the UCM profile; with the ADSP up (started by hand) 32 kHz mono capture on `hw:0,0` is real audio. The image still needs the ADSP start (issue #10); the DC offset remains |
+| Headphone jack | ? | | |
+| Mobile data | not started | | Modem data not brought up |
+| SMS | not started | | |
+| Calls | not started | | |
+| Call audio | not started | | |
+| VoLTE | not started | | |
+| GNSS | works | 2026-12-09, dmail barbet/gnss, probe | The modem's engine through dmail `Location1`. The SM7250 turns the privileged client type (3) down and takes the framework one (1), which dmail now retries as; it also reports its engine lock as a bitmask in TLV 0x12. Indoors, cold start: first fix after 243 s, then ±12 m on 6 satellites used of 12 tracked. GeoClue and Droidloom's GNSS HAL untried |
+| NFC | not started | | |
+| Camera | not started | | |
+| Video decode | ? | | |
+| Rotation | works | 2026-11-30, 7.3.0+, user | steinerd through the ADSP; portrait, both landscape directions and back, with the tail's `steinerd/top` `-x` |
+| Light and proximity | works | 2026-12-03, 7.3.0+, user, probe | TCS3701 through the shared `hexagonrpcd`; automatic brightness follows the light (user), proximity answers (probe) |
+| Compass and gyroscope | works | 2026-12-03, 7.3.0+, probe | MMC56X3X magnetometer, LSM6DSR gyroscope and ICP101XX pressure through the shared `hexagonrpcd`; heading not calibrated against a real compass |
+| Fingerprint | not started | | |
+| Suspend | works | 2026-11-21, perpetua 328f3b32e09b, probe | s2idle, one RTC-wake cycle; power savings unmeasured. Userspace has no idle policy yet |
+| Cooling | ? | | |
+| Denial | works | 2026-11-17, 7.3.0+ #10, user | |
+| Native apps | ? | | |
+| Android apps | ? | | |
+
+## pong: Nothing Phone (2) (SM8475)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-11-17, pong build 49, user | `boot_a`, the slot the bootloader starts; the shared image on `userdata` |
+| Display | untested | | Visionox NT37705, 1080x2412 at 60, 90 or 120 Hz. Worked on pong build 49 (2026-11-17, user) with one DSC encoder. Perpetua 9cac3ade uses as many DSC encoders as layer mixers and has not run on the phone. The driver keeps what the bootloader set up: Linux's own panel reset leaves it black |
+| Brightness | works | 2026-11-17, pong build 49, user | |
+| Wake from screen off | untested | | Since perpetua 9cac3ade screen off is the panel's sleep mode, screen on wakes it; build 49 turned the backlight to zero instead |
+| GPU | works | 2026-11-17, pong build 49, user | Adreno 730 with the image's mesa-denial |
+| Touch | works | 2026-11-17, pong build 49, user | Goodix GT9916 |
+| Keys | works | 2026-11-17, pong build 49, user | |
+| Haptics | works | 2026-11-17, pong build 49, user | AW86927 on I2C18 |
+| Storage | works | 2026-11-17, pong build 49, probe | UFS |
+| USB device | works | 2026-11-17, pong build 49, probe | SSH over USB |
+| USB host | untested | | The Type-C connector, orientation and role switch are described; a host cable was not tried |
+| Video out (USB-C) | not started | | The QMP combo PHY is described; no DisplayPort path |
+| Charging | works | 2026-11-17, pong build 49, probe | Through the ADSP's pmic-glink |
+| Battery | works | 2026-11-17, pong build 49, probe | battmgr |
+| Wi-Fi | works | 2026-11-17, pong build 49, probe | QCA6490, ath11k |
+| Bluetooth | works | 2026-11-17, pong build 49, probe | WCN6855 firmware |
+| Speakers | works | 2026-11-17, pong build 49, user | Two TFA9873 amplifiers; the stream volume is capped at -6 dB, since they have no speaker protection |
+| Microphones | not started | 2026-11-17, pong build 49, probe | The WCD9385 is not in the device tree: its SoundWire slave re-attaches and capture fails |
+| Headphone jack | not started | | |
+| Mobile data | untested | | The IPA is not described, and the SIM tried had no data |
+| SMS | untested | | |
+| Calls | untested | | |
+| Call audio | not started | | |
+| VoLTE | untested | | |
+| GNSS | not started | | |
+| NFC | not started | | |
+| Camera | not started | | No CAMSS for SM8450 on perpetua |
+| Video decode | not started | | |
+| Rotation | works | 2026-11-17, pong build 49, probe | steinerd reports the accelerometer |
+| Light and proximity | works | 2026-11-17, pong build 49, probe | steinerd reports both |
+| Compass and gyroscope | works | 2026-11-17, pong build 49, probe | steinerd reports both |
+| Fingerprint | not started | | Goodix, not in the device tree |
+| Suspend | ? | | |
+| Cooling | ? | | |
+| Denial | works | 2026-11-17, pong build 49, user | |
+| Native apps | works | 2026-11-17, pong build 49, user | |
+| Android apps | works | 2026-11-17, pong build 49, user | Droidloom |
+
+## rtwo: Motorola Edge 40 Pro (SM8550)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | partial | 2026-12-02, 7.3.0+, user | `boot_b` and `init_boot_b`, stock firmware W1TRS36H.56-13-1-4 from `modem_b`. Ran with the root on `system_b` in super |
+| Display | works | 2026-12-03, perpetua 3b15d65f3c04, user | CSOT NT37705, 1080x2400 at 48, 60, 90, 120 or 165 Hz |
+| Brightness | works | 2026-12-03, perpetua 3b15d65f3c04, user | |
+| Wake from screen off | works | 2026-12-03, 7.3.0+, user | Power key |
+| GPU | works | 2026-12-02, 7.3.0+, user | Adreno 740 with the image's mesa-denial; linux-firmware's microcode, the zap shader from `modem_b` |
+| Touch | works | 2026-12-03, perpetua 3b15d65f3c04, user | Goodix GT9916 |
+| Keys | works | 2026-12-02, 7.3.0+, user | |
+| Haptics | works | 2026-12-02, 7.3.0+, user | PM8550B LRA, hapticd |
+| Storage | works | 2026-12-02, 7.3.0+, probe | UFS |
+| USB device | works | 2026-12-02, 7.3.0+, probe | SSH over USB 2.0 |
+| USB host | works | 2026-12-04, 7.3.0+, probe | A USB-C adapter's USB 2.0 hub and its devices enumerate |
+| Video out (USB-C) | works | 2026-12-05, 7.3.0+, user | DisplayPort alt mode through the PS5169 redriver and FSA4480, both orientations; pin assignment D at HBR2 on two lanes, 1920x1080 at 60 Hz on an HDMI adapter. Denial blanks it with the phone's panel |
+| Charging | works | 2026-12-02, 7.3.0+, probe | Through the ADSP's pmic-glink, at its default (9 V, 3 A). The firmware ignores charge thresholds; the kernel holds the limit itself |
+| Battery | works | 2026-12-02, 7.3.0+, probe | battmgr |
+| Wi-Fi | works | 2026-12-02, 7.3.0+, probe | WCN7850 |
+| Bluetooth | works | 2026-12-02, 7.3.0+, probe | WCN7850 |
+| Speakers | works | 2026-12-02, 7.3.0+, user | Two WSA883x; no speaker protection, so the stream gain is capped at unity and the UCM profile keeps the amplifiers under the kernel's caps. Left is the top speaker |
+| Microphones | works | 2026-12-03, 7.3.0+, probe | WCD9385: the handset mic (AMIC1) and the speakerphone mic (AMIC3) as UCM Mic1 and Mic2, mapped with a speaker tone; stock's gains |
+| Headphone jack | none | | |
+| Mobile data | works | 2026-12-02, 7.3.0+, probe | dmail on giffgaff, 5G; ping and HTTPS |
+| SMS | works | 2026-12-02, 7.3.0+, user | Sent and received |
+| Calls | partial | 2026-12-02, 7.3.0+, user | A call to voicemail connects; no call audio |
+| Call audio | not started | | |
+| VoLTE | works | 2026-12-02, 7.3.0+, probe | IMS registers on giffgaff through dmail's `[ims]` |
+| GNSS | ? | | |
+| NFC | ? | | |
+| Camera | not started | | |
+| Video decode | works | 2026-12-03, 7.3.0+, probe | Iris with `vpu30_4v.mbn` from `modem_b`: H.264, HEVC and VP9 bit-exact against software at 1080p; AV1 drops its first frame |
+| Rotation | partial | 2026-12-02, 7.3.0+, probe | lsm6dso through the ADSP; the rotation direction is unchecked |
+| Light and proximity | partial | 2026-12-02, 7.3.0+, probe | tcs3720 through the ADSP; light reports, proximity untested |
+| Compass and gyroscope | works | 2026-12-02, 7.3.0+, probe | lsm6dso and qmc6308 through the ADSP |
+| Fingerprint | not started | | Goodix |
+| Suspend | not started | | |
+| Cooling | ? | | |
+| Denial | works | 2026-12-02, 7.3.0+, user | |
+| Native apps | ? | | |
+| Android apps | ? | | |
+
+## ivan: OnePlus Nord CE 2 5G (MT6877)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-12-06, devices-62, user | Non-A/B single `boot` (32 MiB, header v2, stock DTB table kept for LK, FDT handoff, erofs tail). Stock firmware `IV2201_11_A.13` mounted read-only from `super` (`vendor`, `odm`) and `nvdata` |
+| Display | works | 2026-12-06, devices-62, user | Samsung AMS643AG01 OLED, 1080x2400 at 60/90 Hz, hardware TE sync, always-on display ambient mode |
+| Brightness | works | 2026-12-06, devices-62, user | |
+| Wake from screen off | works | 2026-12-06, devices-62, user | Power key and FT3518 double-tap-to-wake |
+| GPU | works | 2026-12-06, devices-62, user | Mali-G68 MC4 (Valhall v9 JM) on Panfrost and PanVK (`mesa-denial` + `vulkan-panfrost-denial`) |
+| Touch | works | 2026-12-06, devices-62, user | FocalTech FT3518 (`edt-ft5x06`) with DT2W and screen-off FOD contacts |
+| Keys | works | 2026-12-06, devices-62, user | Power and volume keys |
+| Haptics | works | 2026-12-06, devices-62, user | MT6359 VIBR LDO ERM (`regulator-haptic`) via `hapticd` with 35 ms floor |
+| Storage | works | 2026-12-06, devices-62, probe | 128 GB UFS (`ufshcd-mtk`) and microSD slot (`mmc0` / `msdc1`) |
+| USB device | works | 2026-12-06, devices-62, probe | MTU3 + T-PHY v2: USB 2.0 ECM SSH, ACM serial, FunctionFS fastboot |
+| USB host | not started | | Peripheral/sink-only (`otg-en` low) |
+| Video out (USB-C) | none | | USB 2.0 only |
+| Charging | works | 2026-12-06, devices-62, user | MT6360 TCPC USB-C PD (9 V / 2 A = 18 W negotiated) + BC1.2 + MPS MP2650 2S buck-boost charger (~15 W into 2S pack) |
+| Battery | works | 2026-12-06, devices-62, user | TI BQ28Z610 2S fuel gauge |
+| Wi-Fi | works | 2026-12-06, devices-62, user | MT6635 consys Wi-Fi 6 (`mt7921-soc`, 2.4/5 GHz WPA2) with per-unit `nvdata` RF calibration |
+| Bluetooth | works | 2026-12-06, devices-62, probe | MT6635 consys BTIF (`btmtksoc`) with `radio-addr` persistent MAC |
+| Speakers | works | 2026-12-06, devices-62, user | TFA9873 bottom speaker + MT6359 earpiece (`oneplus-ivan` UCM2) |
+| Microphones | works | 2026-12-06, devices-62, probe | MT6359 internal mics |
+| Headphone jack | untested | | 3.5 mm jack (`mt6359-accdet` + UCM2 wired) |
+| Mobile data | works | 2026-12-05, devices-57, probe | MD1 5G/4G modem (`mtk_ccci` + DPMAIF `ccmni0..7` + `mtk-ccci-fsd` + `dmail` `[at]`) |
+| SMS | works | 2026-12-05, devices-57, probe | Sent and received via `dmail` PDU |
+| Calls | untested | | |
+| Call audio | not started | | |
+| VoLTE | untested | | |
+| GNSS | not started | | |
+| NFC | partial | 2026-12-05, devices-52, probe | `nfc0` probes; tag read untested |
+| Camera | works | 2026-12-06, devices-62, user | All 4 sensors (64 MP OV64B + LC898217 AF, 8 MP IMX355, 2 MP GC02M1, 16 MP IMX471) on MT6877 ISP 6s SENINF/CAMSV + `braun` Vulkan compute preview ISP + MT6360 flash LED |
+| Video decode | not started | | |
+| Rotation | works | 2026-12-06, devices-62, user | ICM42607P IMU on SPI2 via `steinerd` IIO backend |
+| Light and proximity | works | 2026-12-06, devices-62, probe | AMS TCS3701 on I2C1 via `steinerd` |
+| Compass and gyroscope | works | 2026-12-06, devices-62, probe | AK8975/MMC magnetometer and ICM42607P gyro via `steinerd` |
+| Fingerprint | works | 2026-12-06, devices-62, user | Goodix G3s under-display optical sensor via Trustonic Kinibi 500a TEE (`trustonic-daemon`, `g3s-resident`, `trustonic-gatekeeper`, `/dev/fp_illumination` HBM) |
+| Suspend | untested | | `s2idle` default + PSCI cpuidle + consys/TEE/MTU3 suspend hooks in kernel |
+| Cooling | works | 2026-12-06, devices-62, probe | MT6877 LVTS thermal sensors + CPU/GPU cooling |
+| Denial | works | 2026-12-06, devices-62, user | |
+| Native apps | works | 2026-12-06, devices-62, user | All GPUI apps (`calls`, `camera`, `messages`, `sensors`, `settings`, `polkit`) accelerated on PanVK Vulkan |
+| Android apps | works | 2026-12-06, devices-62, user | Droidloom |
+
+## pissarro: Xiaomi Redmi Note 11 Pro+ 5G (MT6877)
+
+| Feature | Status | Tested | Notes |
+| --- | --- | --- | --- |
+| Boot | works | 2026-12-10, devices-28, probe | Slot `_b` only (`boot_b`, 128 MiB, header v2, stock DTB table kept for LK, FDT handoff, 13 MiB erofs tail). Stock firmware `V816.0.15.0.TKTEUXM` mounted read-only from `super/vendor_b` (`ext4`, multi-extent via `dmsetup`) and `nvdata` (`stock-firmware` SHA-256 verified). `boot_b` is UFS write-protected in Linux and flashes from LK fastboot; `reboot bootloader` / `reboot fastboot` sets `RTC_PDN1` + `WDT_NONRST_REG2`, and MT6359 `RG_PWRHOLD` handles clean power-off |
+| Display | works | 2026-12-09, devices-16, user | Native `mediatek-dpu` MT6877 video mode (OVL0 shadow flips + `MUTEX0` + mode-aware RDMA0 QoS + safe-window SOF gating without bogus `MUTEX_GET`) + `xiaomi,pissarro-k16` DSC OLED (1080x2400 at 60 Hz and 120 Hz, `/dev/dri/card0`, blank/unblank `0x28`/`0x10`/`0x11`/`0x29`; pure video-mode panel with no GRAM / hardware AOD) |
+| Brightness | works | 2026-12-09, devices-6, probe | 11-bit `DSI_VM_CMD` DCS `0x51` backlight (`0..2047`) |
+| Wake from screen off | works | 2026-12-09, devices-21, user | Power key and Goodix GT9896 double-tap-to-wake (gesture mode `0x0500` on `event2`); clean screen-off and wake without green static |
+| GPU | works | 2026-12-09, devices-15, probe | Mali-G68 MC4 (`panfrost` `/dev/dri/card1` + `renderD128`, `id 0x9204`, `shader_present=0x50005`, `vproc2` DVFS 385..950 MHz verified via hardware cycle counter, 18.2 GB/s bandwidth, PanVK + Denial GPU interaction floor active) |
+| Touch | works | 2026-12-09, devices-12, user | Goodix GT9896 (`goodix-gt9896` at `i2c0@5d`, fw `03030008`, 8640x19200, `/dev/input/event1`, `drm_panel_follower`) |
+| Keys | works | 2026-12-09, devices-12, user | Power and Volume Up (`mtk-pmic-keys`), Volume Down (`gpio-keys` GPIO 116 / EINT 59) |
+| Haptics | works | 2026-12-09, devices-12, user | Awinic AW8697 LRA (`aw8697-haptics` at `i2c7@5a`, chip ID `0x97`, EINT 60, hardware CONT mode 170 Hz + auto-brake, `FF_RUMBLE`) |
+| Storage | works | 2026-12-09, devices-2, probe | 256 GB SK Hynix UFS (`H9HQ21AFAMADAR`, `ufshcd-mtk`) |
+| USB device | works | 2026-12-09, devices-15, probe | MTU3 + T-PHY v2: USB 2.0 ECM SSH, ACM serial, FunctionFS fastboot |
+| USB host | not started | | Peripheral/sink-only |
+| Video out (USB-C) | none | | USB 2.0 only |
+| Charging | works | 2026-12-11, devices-30, user | MT6360 TCPC USB-C PD (`9 V / 3 A` = 27 W and `12 V / 2.5 A` = 30 W sink PDOs) + BC1.2 + dual BQ25980/CPCHIPX VBUS OVP pass gates (`bq25980_charger` at `i2c11@65`/`0x67`, 14 V `VAC_OVP` with POR IRQ/resume recovery) + MPS MP2762 (`mp2650_charger` at `i2c11@5c`, 3 A limit; buck dropout limits 9 V PD above ~8.5 V pack voltage, full ~25 W on 12 V PD or low SoC) |
+| Battery | works | 2026-12-09, devices-5, probe | TI BQ28Z610 2S fuel gauge (`i2c9@55`) |
+| Wi-Fi | works | 2026-12-09, devices-15, probe | MT6635 consys (`mtk-consys` + `mt7921-soc`, SPM `srclken_o1` + `vcn33-1` & `vcn33-2` at 3.3 V, `soc5_0` `1_1` fw + per-unit `nvdata` NVRAM): 2.4 GHz and 5 GHz (80 MHz 2x2 MIMO HE-NSS 2, balanced chains `-56 [-60, -58] dBm`, DHCP + ping + 30 Mbit/s HTTPS verified) |
+| Bluetooth | works | 2026-12-09, devices-12, probe | MT6635 consys BTIF (`btmtksoc`, `hci0` UP, BLE discovery finds 7+ devices) |
+| Speakers | partial | 2026-12-09, devices-9, probe | Dual Cirrus Logic CS35L41 Rev B2 (`i2c7@40` Bottom, `i2c7@42` Top, shared reset GPIO 138, EINT 45/64) + MT6877 AFE ALSA card `0 [xiaomipissarro]`; UCM2 profile and playback untested |
+| Microphones | partial | 2026-12-09, devices-9, probe | MT6359 codec capture PCMs registered; recording untested |
+| Headphone jack | partial | 2026-12-09, devices-9, probe | 3.5 mm jack (`mt6359-accdet`, `Headset Jack` input device probes); audio routing untested |
+| Mobile data | partial | 2026-12-09, devices-12, probe | MD1 disabled in DT until NVRAM/DRDI is resolved (booting MD1 without it asserts `custom_nvram_sec.c (-1001)` and resets CONSYS); BROM/DPMAIF/HS1+HS2/SIM1+SIM2 RPCs verified on devices-9 |
+| SMS | untested | | Blocked on MD1 NVRAM/DRDI |
+| Calls | untested | | Blocked on MD1 NVRAM/DRDI |
+| Call audio | not started | | |
+| VoLTE | untested | | |
+| GNSS | not started | | |
+| NFC | partial | 2026-12-09, devices-9, probe | NXP NCI (`nxp-nci_i2c` at `i2c3@28` via `imp_iic_wrap_e`, `nfc0` probes); tag read untested |
+| Camera | not started | | Sensors identified (`S5KHM2SD`, `S5K4H7`, `GC02M1`, `IMX471`, `fan53870@35`, `rt5133`) |
+| Video decode | not started | | |
+| Rotation | works | 2026-12-09, devices-17, user | InvenSense ICM-40607 accel on `spi2` (`inv_icm42600`) with direction-3 `mount-matrix` (`0, -1, 0; 1, 0, 0; 0, 0, 1`) via `steinerd` |
+| Light and proximity | partial | 2026-12-09, devices-21, user | Front ROHM BU27030NUC ALS on `i2c6@38` (`rohm-bu27030`, 256x behind-bezel calibration) works via `steinerd`; no dedicated optical IR proximity sensor hardware (stock uses Elliptic Labs ultrasonic virtual proximity) |
+| Compass and gyroscope | works | 2026-12-09, devices-19, user | Asahi Kasei AK09919 magnetometer on `i2c6@0e` (`ak8975`, big-endian + fixed 0.15 uT/LSB + direction-3 `mount-matrix`) and ICM-40607 gyro on `spi2` via `steinerd` |
+| Fingerprint | works | 2026-12-10, devices-28, user | Side power-button FPC1542 capacitive sensor (`spi5`, reset GPIO 21, IRQ GPIO 22, `/dev/tee_fp`) via Microtrust Beanpod `iSEE` (`teei/400`) TEE (`drivers/tee/beanpod/`, MT6359 `mediatek,min-year = <1968>` RTC epoch for Soter TA signature verification, `beanpod-daemon`, `fpc-resident`, `beanpod-gatekeeper`, `Contact=sensor` in `fingerprint-phonewave`); PIN enrollment, fingerprint enrollment, retry, and lockscreen unlock verified |
+| Suspend | untested | | |
+| Cooling | works | 2026-12-09, devices-5, probe | MT6877 LVTS thermal zones + CPUfreq/CCI DVFS active |
+| Denial | works | 2026-12-09, devices-15, user | Denial 0.6.14 + Stagecraft Vulkan / Impeller on PanVK at 120 Hz (`DENIAL_UI_CPU_MIN=1024`, panfrost GPU interaction floor active) |
+| Native apps | works | 2026-12-09, devices-12, user | Settings and GPUI apps accelerated on PanVK |
+| Android apps | partial | 2026-12-09, devices-12, probe | Droidloom services running; end-to-end app launch untested |

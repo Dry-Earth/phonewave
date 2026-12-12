@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Pack the early userspace into the init_boot image every phone shares; no
+# device access.
+# Usage: image/init-boot OUTPUT [--dev-access] [--rescue] [--ramdisk]
+#
+#   --dev-access  root's SSH keys from every phone's vault let the rescue's
+#                 SSH in. Only for images that never leave this workstation.
+#                 Without it, fastboot and the USB serial shell are the way in.
+#   --rescue      always stops in rescue, with the root mounted read-only at
+#                 /newroot: a way into an installed phone that lets nobody in.
+#   --ramdisk     write only the legacy-lz4 ramdisk, for a phone without an
+#                 init_boot partition, whose boot image carries it after the
+#                 kernel.
+#
+# PHONEWAVE_VAULT names the vault (image/initramfs-bin/ and the keys);
+# PHONEWAVE_KERNEL the linux-perpetua source, for the rescue's font.
+#
+# The ramdisk is image/initramfs/, which reads what phone it runs on from the
+# device tree; busybox and dropbearmulti from the vault's
+# image/initramfs-bin/; the rescue's fastboot, image/fastboot/fastboot.c,
+# built static with the kernel's Terminus 16x32 font from linux-perpetua's
+# lib/fonts; and key-held.c beside it, which tells the early userspace that
+# a volume key asks for the rescue.
+#
+# The ABL decompresses legacy-lz4 ramdisks and passes the vendor_boot ramdisk
+# followed by this one, so this /init is the one that runs. The header is a
+# version 4 boot image header with no OS version or patch level, the AVB
+# footer an unsigned hash footer for the 8 MiB init_boot partition every
+# phone has so far.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+usage='usage: image/init-boot OUTPUT [--dev-access] [--rescue] [--ramdisk]'
+out=${1:?$usage}
+shift
+dev_access= rescue= ramdisk=
+for arg; do
+  case $arg in
+    --dev-access) dev_access=1 ;;
+    --rescue) rescue=1 ;;
+    --ramdisk) ramdisk=1 ;;
+    *) echo "$usage" >&2; exit 2 ;;
+  esac
+done
+vault=${PHONEWAVE_VAULT:-/mnt/development/denial-os/device-vault}
+font=${PHONEWAVE_KERNEL:-/mnt/development/denial-os/linux-perpetua}/lib/fonts/font_ter16x32.c
+partition_size=$((8 << 20))
+
+umask 022
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+root=$work/root
+mkdir -m 755 "$root"
+cp -a "$here/initramfs/." "$root/"
+[ -z "$rescue" ] || touch "$root/etc/stay-in-rescue"
+chmod 600 "$root/etc/shadow"
+mkdir -p "$root"/{bin,dev,etc/dropbear,newroot,proc,run,sys,tmp}
+install -d -m 700 "$root/root" "$root/root/.ssh"
+install -m 755 "$vault/image/initramfs-bin/busybox" "$vault/image/initramfs-bin/dropbearmulti" "$root/bin/"
+if [ -n "$dev_access" ]; then
+  cat "$vault"/*/private-rootfs/root/.ssh/authorized_keys | sort -u > "$root/root/.ssh/authorized_keys"
+  chmod 600 "$root/root/.ssh/authorized_keys"
+fi
+sed -n '/fontdata_ter16x32 = {/,/^} };/p' "$font" | grep -o '0x[0-9a-f]\{2\}' | paste -sd , > "$work/font.inc"
+[ "$(tr , '\n' < "$work/font.inc" | wc -l)" = 16384 ] || { echo "$font is not 256 glyphs of 16x32" >&2; exit 1; }
+aarch64-linux-gnu-gcc -static -O2 -pthread -Wall -Wextra -Werror -I"$work" \
+  -o "$root/bin/fastboot" "$here/fastboot/fastboot.c"
+aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror \
+  -o "$root/bin/key-held" "$here/fastboot/key-held.c"
+(cd "$root" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --reproducible --quiet) > "$work/ramdisk.cpio"
+lz4 -q -l -12 --favor-decSpeed "$work/ramdisk.cpio" "$work/ramdisk.cpio.lz4"
+if [ -n "$ramdisk" ]; then
+  mkdir -p "$(dirname "$out")"
+  mv "$work/ramdisk.cpio.lz4" "$out"
+  echo "built $out"
+  exit
+fi
+
+mkbootimg --header_version 4 --ramdisk "$work/ramdisk.cpio.lz4" --output "$work/init_boot.img"
+avbtool add_hash_footer --image "$work/init_boot.img" --partition_size $partition_size \
+  --partition_name init_boot --hash_algorithm sha256 --algorithm NONE
+unpack_bootimg --boot_img "$work/init_boot.img" --out "$work/unpacked" > /dev/null
+cmp -s "$work/unpacked/ramdisk" "$work/ramdisk.cpio.lz4" || { echo "the packed ramdisk differs" >&2; exit 1; }
+mkdir -p "$(dirname "$out")"
+mv "$work/init_boot.img" "$out"
+echo "built $out"

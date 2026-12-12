@@ -1,0 +1,27 @@
+[Unit]
+Description=Linux haptics service
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.hapticd
+ExecStart=/usr/bin/hapticd
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+# No ProtectKernelModules: it hides /usr/lib/modules, where the boot image's
+# tail describes the phone's actuator (hapticd/config.json). Module loading
+# stays off.
+CapabilityBoundingSet=~CAP_SYS_MODULE
+ProtectKernelLogs=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

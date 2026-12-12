@@ -1,0 +1,30 @@
+[Unit]
+Description=Camera service
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.braun
+ExecStart=/usr/bin/braun
+User=braun
+Group=braun
+SupplementaryGroups=video render
+CacheDirectory=braun
+Environment=XDG_CACHE_HOME=/var/cache/braun
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+# No ProtectKernelModules: it hides /usr/lib/modules, where the boot image's
+# tail keeps the phone's camera calibrations.
+ProtectKernelLogs=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,51 @@
+# Packages image/pack builds, for every image. Devices turn on the services
+# their hardware has from their boot image's tail.
+phonewave-system
+phonewave-image
+hapticd
+zram-swap
+aleph2
+rtc-offset
+radio-addr
+accessory-pair
+stylus-link
+alsa-ucm-phonewave
+callaudio
+calls-manager
+qrtr
+rmtfs
+tqftpserv
+dmail
+rfsd
+battery-stats
+hexagonrpcd
+fastrpc-audio
+steinerd
+braun
+screen-record
+wallpaper-depth
+weatherd
+denial-app-calls
+denial-app-camera
+denial-app-messages
+denial-app-sensors
+slot-success
+ufs-boot-lpm
+phonewave-gatekeeper
+# fprintd's library with the uff driver, in place of Arch's, and the phone
+# sensors' programs; a phone's tail names its sensor.
+libfprint-phonewave
+fingerprint-phonewave
+# Host KeyMint proxy for Qualcomm OneKeyMint phones; turned on from the tail.
+qcom-keymint
+# Mesa main, for the Adreno 722, in place of Arch's.
+mesa-denial
+vulkan-freedreno-denial
+vulkan-panfrost-denial
+vulkan-mesa-implicit-layers-denial
+# FFmpeg whose V4L2 decoders hand Firefox dma-bufs (hardware video), in
+# place of Arch's.
+ffmpeg-denial
+# BlueZ that reads HID Report Maps past 512 octets (the OnePlus Pad 3
+# Keyboard), in place of Arch's.
+bluez-denial

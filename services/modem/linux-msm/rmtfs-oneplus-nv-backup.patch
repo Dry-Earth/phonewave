@@ -1,0 +1,337 @@
+diff -ru a/rmtfs.c b/rmtfs.c
+--- a/rmtfs.c	2026-06-23 01:15:46.000000000 +0200
++++ b/rmtfs.c	2026-11-14 21:10:08.180423594 +0100
+@@ -495,6 +495,19 @@
+ 	sig_int_count++;
+ }
+ 
++/* The slot the bootloader started, "_a" or "_b" */
++static int booted_slot(char *suffix)
++{
++	char value[8];
++
++	if (boot_property("androidboot.slot_suffix", value, sizeof(value)) ||
++	    strlen(value) != SLOT_SUFFIX_LEN - 1 || value[0] != '_')
++		return -1;
++
++	memcpy(suffix, value, SLOT_SUFFIX_LEN);
++	return 0;
++}
++
+ int main(int argc, char **argv)
+ {
+ 	struct sigaction action;
+@@ -561,6 +574,10 @@
+ 		}
+ 	}
+ 
++	/* Without -S, the slot the bootloader started */
++	if (!slot_suffix[0] && booted_slot(slot_suffix) == 0)
++		dbgprintf("Using booted slot %s\n", slot_suffix);
++
+ 	sigemptyset(&action.sa_mask);
+ 	action.sa_handler = sig_int_handler;
+ 	action.sa_flags = 0;
+diff -ru a/storage.c b/storage.c
+--- a/storage.c	2026-06-23 01:15:46.000000000 +0200
++++ b/storage.c	2026-11-14 21:37:05.716723615 +0100
+@@ -2,6 +2,7 @@
+ #include <sys/types.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -44,17 +45,25 @@
+ 	{ "/boot/modem_study", "modem_study", "study" },
+ 	{ "/boot/modem_tunning", "modem_tunning", "tunning" },
+ 	{ "/boot/modem_tng", "modem_tng", "tunning" },
+-	/* OnePlus/Oppo OEM NV backup partitions */
++	/*
++	 * OnePlus/Oppo OEM NV backup partitions. A path may name several
++	 * partitions: the first that opens serves it. Newer OnePlus phones
++	 * label them oplusstanvbk (slotted) and oplusdycnvbk.
++	 */
+ 	{ "/oem/nvbk/static", "oem_stanvbk", "oem_stanvbk" },
++	{ "/oem/nvbk/static", "oem_stanvbk", "oplusstanvbk" },
+ 	{ "/oem/nvbk/dynamic", "oem_dycnvbk", "oem_dycnvbk" },
++	{ "/oem/nvbk/dynamic", "oem_dycnvbk", "oplusdycnvbk" },
+ 	/* Some OxygenOS firmware versions request this alternative path */
+ 	{ "/oppo/oem_partion", "oem_stanvbk", "oem_stanvbk" },
++	{ "/oppo/oem_partion", "oem_stanvbk", "oplusstanvbk" },
+ 	{}
+ };
+ 
+ static struct rmtfd rmtfds[MAX_CALLERS];
+ 
+ static int storage_populate_shadow_buf(struct rmtfd *rmtfd, const char *file);
++static int storage_append_oplus_board(struct rmtfd *rmtfd, const struct partition *part);
+ 
+ int storage_init(const char *storage_root, bool read_only, bool use_partitions)
+ {
+@@ -100,10 +109,13 @@
+ 		ret = storage_populate_shadow_buf(rmtfd, fspath);
+ 		if (ret < 0) {
+ 			saved_errno = errno;
+-			fprintf(stderr, "[storage] failed to open '%s' (requested '%s'): %s\n",
+-					fspath, part->path, strerror(saved_errno));
++			/* A missing name is the next name's turn */
++			if (saved_errno != ENOENT)
++				fprintf(stderr, "[storage] failed to open '%s' (requested '%s'): %s\n",
++						fspath, part->path, strerror(saved_errno));
+ 			return saved_errno;
+ 		}
++		storage_append_oplus_board(rmtfd, part);
+ 	}
+ 
+ 	return 0;
+@@ -132,7 +144,7 @@
+ 	for (i = 0; i < MAX_CALLERS; i++) {
+ 		if ((rmtfds[i].fd != -1 || rmtfds[i].shadow_buf) &&
+ 		    rmtfds[i].node == node &&
+-		    rmtfds[i].partition == part)
++		    strcmp(rmtfds[i].partition->path, path) == 0)
+ 			return &rmtfds[i];
+ 	}
+ 
+@@ -147,25 +159,30 @@
+ 		return NULL;
+ 	}
+ 
+-	if (storage_use_partitions)
+-		file = part->partlabel;
+-	else
+-		file = part->actual;
+-
+-	pathlen = strlen(storage_dir) + strlen(file) + 2 + strnlen(slot_suffix, SLOT_SUFFIX_LEN);
+-	fspath = alloca(pathlen);
+-	snprintf(fspath, pathlen, "%s/%s", storage_dir, file);
+-	ret = fd_open(rmtfd, fspath, part);
+-	if (ret) {
+-		/* Try again with the slot suffix before giving up */
+-		if (!slot_suffix)
+-			return NULL;
++	for (ret = -1; ret && part->path; part++) {
++		if (strcmp(part->path, path) != 0)
++			continue;
+ 
+-		snprintf(fspath, pathlen, "%s/%s%s", storage_dir, file, slot_suffix);
++		if (storage_use_partitions)
++			file = part->partlabel;
++		else
++			file = part->actual;
++
++		pathlen = strlen(storage_dir) + strlen(file) + 2 + strnlen(slot_suffix, SLOT_SUFFIX_LEN);
++		fspath = alloca(pathlen);
++		snprintf(fspath, pathlen, "%s/%s", storage_dir, file);
+ 		ret = fd_open(rmtfd, fspath, part);
+-		if (ret)
+-			return NULL;
++		if (ret && slot_suffix[0]) {
++			/* Try again with the slot suffix */
++			snprintf(fspath, pathlen, "%s/%s%s", storage_dir, file, slot_suffix);
++			ret = fd_open(rmtfd, fspath, part);
++		}
+ 	}
++	if (ret) {
++		fprintf(stderr, "[storage] no partition for '%s'\n", path);
++		return NULL;
++	}
++	part--;
+ 
+ 	rmtfd->node = node;
+ 	rmtfd->partition = part;
+@@ -319,3 +336,110 @@
+ 
+ 	return ret;
+ }
++
++/*
++ * Newer OnePlus modems read 512 bytes past the end of the static NV backup:
++ * a board record that stock Android's storage service builds. Answered with
++ * zeros, the modem starts without its IMEIs. Where the kernel has the
++ * bootloader's project information (oneplus,project-info), the record
++ * follows the backup in the read-only copy the modem reads: magic, region,
++ * the start of soc0's serial number, project, PCB and RF. The rest is what
++ * stock writes when Android's properties are missing.
++ */
++#define OPLUS_BOARD_SIZE 512
++#define OPLUS_PROJECT_DIR "/sys/devices/platform/project-info/"
++
++static int oplus_project_value(const char *name, unsigned long long *value)
++{
++	char path[64];
++	char text[32];
++	char *end;
++	FILE *f;
++	size_t n;
++
++	snprintf(path, sizeof(path), OPLUS_PROJECT_DIR "%s", name);
++	f = fopen(path, "r");
++	if (!f)
++		return -1;
++	n = fread(text, 1, sizeof(text) - 1, f);
++	fclose(f);
++	text[n] = '\0';
++
++	*value = strtoull(text, &end, 10);
++	if (end == text || (*end && *end != '\n')) {
++		fprintf(stderr, "[storage] %s is not a number: %s\n", path, text);
++		return -1;
++	}
++
++	return 0;
++}
++
++static int oplus_board_block(uint8_t *block)
++{
++	unsigned long long project;
++	unsigned long long pcb;
++	unsigned long long rf;
++	char serial[4];
++	FILE *f;
++	int i;
++
++	if (access(OPLUS_PROJECT_DIR, F_OK))
++		return -1;
++	if (oplus_project_value("project", &project) ||
++	    oplus_project_value("pcb", &pcb) ||
++	    oplus_project_value("rf", &rf)) {
++		fprintf(stderr, "[storage] no OnePlus project information\n");
++		return -1;
++	}
++	if (pcb > 255 || rf > 255) {
++		fprintf(stderr, "[storage] PCB %llu or RF %llu out of range\n", pcb, rf);
++		return -1;
++	}
++
++	f = fopen("/sys/devices/soc0/serial_number", "r");
++	if (!f || fread(serial, 1, 4, f) != 4) {
++		fprintf(stderr, "[storage] no SoC serial number\n");
++		if (f)
++			fclose(f);
++		return -1;
++	}
++	fclose(f);
++
++	memset(block, 0, OPLUS_BOARD_SIZE);
++	/* Magic 0x87654321, little endian */
++	block[0] = 0x21;
++	block[1] = 0x43;
++	block[2] = 0x65;
++	block[3] = 0x87;
++	/* Region: stock's default */
++	memcpy(block + 391, "CE", 2);
++	memcpy(block + 423, serial, 4);
++	/* Stock's values where the phone has no SVN property */
++	block[427] = 1;
++	block[428] = 255;
++	for (i = 0; i < 8; i++)
++		block[431 + i] = project >> (8 * i);
++	block[439] = pcb;
++	block[440] = rf;
++
++	return 0;
++}
++
++static int storage_append_oplus_board(struct rmtfd *rmtfd, const struct partition *part)
++{
++	uint8_t block[OPLUS_BOARD_SIZE];
++	void *buf;
++
++	if (strcmp(part->actual, "oem_stanvbk") != 0 || oplus_board_block(block))
++		return 0;
++
++	buf = realloc(rmtfd->shadow_buf, rmtfd->shadow_len + OPLUS_BOARD_SIZE);
++	if (!buf)
++		return -1;
++	memcpy((char *)buf + rmtfd->shadow_len, block, OPLUS_BOARD_SIZE);
++	rmtfd->shadow_buf = buf;
++	rmtfd->shadow_len += OPLUS_BOARD_SIZE;
++	fprintf(stderr, "[storage] OnePlus board block after %s\n", part->path);
++
++	return 0;
++}
+diff -ru a/util.c b/util.c
+--- a/util.c	2026-06-23 01:15:46.000000000 +0200
++++ b/util.c	2026-11-14 21:10:08.180352904 +0100
+@@ -1,6 +1,7 @@
+ #include <ctype.h>
+ #include <stdint.h>
+ #include <stdio.h>
++#include <string.h>
+ #include "util.h"
+ 
+ static uint8_t to_hex(uint8_t ch)
+@@ -46,3 +47,54 @@
+ 		printf("%s %04x: %s\n", prefix, i, line);
+ 	}
+ }
++
++/*
++ * A property the bootloader passed, androidboot.slot_suffix say: from
++ * bootconfig (key = "value"), else the kernel command line (key=value).
++ * Returns 0 with the value in out.
++ */
++int boot_property(const char *key, char *out, size_t len)
++{
++	static const char *const sources[] = { "/proc/bootconfig", "/proc/cmdline" };
++	static char text[32768];
++	size_t keylen = strlen(key);
++	size_t n;
++	size_t m;
++	FILE *f;
++	char *p;
++	char *v;
++	int i;
++
++	for (i = 0; i < 2; i++) {
++		f = fopen(sources[i], "r");
++		if (!f)
++			continue;
++		n = fread(text, 1, sizeof(text) - 1, f);
++		fclose(f);
++		text[n] = '\0';
++
++		for (p = text; (p = strstr(p, key)); p += keylen) {
++			/* The whole key, not the end of a longer one */
++			if (p != text && !isspace((unsigned char)p[-1]))
++				continue;
++			v = p + keylen;
++			while (*v == ' ')
++				v++;
++			if (*v != '=')
++				continue;
++			v++;
++			while (*v == ' ')
++				v++;
++			if (*v == '"')
++				v++;
++			m = strcspn(v, "\" \n");
++			if (m == 0 || m >= len)
++				return -1;
++			memcpy(out, v, m);
++			out[m] = '\0';
++			return 0;
++		}
++	}
++
++	return -1;
++}
+diff -ru a/util.h b/util.h
+--- a/util.h	2026-06-23 01:15:46.000000000 +0200
++++ b/util.h	2026-11-14 21:10:08.180289163 +0100
+@@ -1,9 +1,12 @@
+ #ifndef __UTIL_H__
+ #define __UTIL_H__
+ 
++#include <stddef.h>
++
+ #define MIN(x, y) ((x) < (y) ? (x) : (y))
+ #define MAX(x, y) ((x) > (y) ? (x) : (y))
+ 
+ void print_hex_dump(const char *prefix, const void *buf, size_t len);
++int boot_property(const char *key, char *out, size_t len);
+ 
+ #endif

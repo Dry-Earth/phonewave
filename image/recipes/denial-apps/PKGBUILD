@@ -1,0 +1,61 @@
+# The denial-apps apps for the phones, one package each. Settings is not
+# among them: Denial builds it into its own package.
+# Build: image/pack denial-apps
+pkgbase=denial-apps
+_apps=(calls camera messages sensors)
+pkgname=("${_apps[@]/#/denial-app-}")
+license=(GPL-3.0-or-later CC-BY-SA-4.0 Apache-2.0)
+_src=$startdir/../../../../denial-apps
+. "$startdir/../recipe.sh"
+# The version follows denial-apps commits only. The apps also build against
+# gpui main: raise this when a gpui change should reach them, and
+# set it back to 1 with the next denial-apps commit.
+pkgrel=1
+depends=(glibc gcc-libs libxkbcommon wayland vulkan-icd-loader fontconfig)
+
+build() {
+  cd "$_src"
+  cargo build --release --locked --target $TARGET -p calls -p camera -p messages -p sensors
+}
+
+_package_app() {  # APP DESKTOP-NAME
+  local bin=$_src/target/$TARGET/release
+  install -Dm755 "$bin/$1" "$pkgdir/usr/lib/denial-apps/$1"
+  install -Dm644 "$_src/apps/$1/org.denialwm.$2.desktop" "$pkgdir/usr/share/applications/org.denialwm.$2.desktop"
+  sed -i "s|^Exec=.*/$1\b|Exec=/usr/lib/denial-apps/$1|" "$pkgdir/usr/share/applications/org.denialwm.$2.desktop"
+  install -Dm644 "$_src/apps/$1/org.denialwm.$2.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/org.denialwm.$2.png"
+  local license_dir=$pkgdir/usr/share/licenses/$pkgname
+  install -Dm644 "$_src/LICENSE.md" "$license_dir/LICENSE.md"
+  install -Dm644 "$_src/README.md" "$license_dir/README.md"
+  install -dm755 "$license_dir/LICENSES"
+  install -m644 -t "$license_dir/LICENSES" \
+    "$_src/LICENSES/GPL-3.0-only.txt" \
+    "$_src/LICENSES/CC-BY-SA-4.0.txt" \
+    "$_src/LICENSES/Apache-2.0.txt"
+}
+
+package_denial-app-calls() {
+  pkgdesc='Phone calls and contacts for Denial'
+  _package_app calls Calls
+}
+
+package_denial-app-camera() {
+  pkgdesc='Camera for Denial'
+  _package_app camera Camera
+}
+
+package_denial-app-messages() {
+  pkgdesc='Messages for Denial'
+  _package_app messages Messages
+  local bin=$_src/target/$TARGET/release
+  install -Dm755 "$bin/messages-notifier" "$pkgdir/usr/lib/denial-apps/messages-notifier"
+  install -Dm644 "$_src/apps/messages/packaging/messages-notifier.service" "$pkgdir/usr/lib/systemd/user/messages-notifier.service"
+  sed -i 's|^ExecStart=.*|ExecStart=/usr/lib/denial-apps/messages-notifier|' "$pkgdir/usr/lib/systemd/user/messages-notifier.service"
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../messages-notifier.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/messages-notifier.service"
+}
+
+package_denial-app-sensors() {
+  pkgdesc='Sensor readings for Denial'
+  _package_app sensors Sensors
+}

@@ -1,0 +1,248 @@
+# Phonewave's fingerprint stack (services/fingerprint), on every phone.
+# Build: image/pack fingerprint-phonewave
+#
+# libfprint-phonewave: libfprint at the release Arch Linux ARM ships, with
+# its default drivers and the uff driver, in place of Arch's libfprint;
+# fprintd runs on it. libgusb builds beside it as a subproject to link
+# against and stays Arch's.
+# fingerprint-phonewave: the helper the uff driver starts, a worker for each
+# sensor family's signed app (uff for OPLUS's UFF, goodix for Goodix's TEE
+# sensors, jiiov for JIIOV's), the contact children (the overlay Denial
+# lights for an optical sensor, the touchscreen for one that needs no
+# light), the factory calibration's import and fprintd's drop-in. A phone's
+# boot image tail names its sensor in fingerprint/sensor.conf and carries
+# the signed app and Denial's denial/fingerprint.json. On a phone whose
+# tail names no sensor the uff driver finds no device and nothing of this
+# runs.
+pkgbase=fingerprint-phonewave
+pkgname=(libfprint-phonewave fingerprint-phonewave)
+_libfprint=80a4b5ec612892c5c056c48dddaa561452cf37ec # v1.94.100
+_libfprint_version=1.94.100
+_gusb=ed31c8134d80d006bd45450e84180be2a7c0742e # 0.4.9
+_teec=736419e25a2036aac3292a10a93e394a90750ca3
+_qcbor=a3fce5f34d7b30f12d7b9161185171c6fe137737
+_minkipc=6ab4aedfbbacd366f0e064c1c72b09ad54b31761
+pkgdesc='Fingerprint sensors under phone screens'
+url='https://github.com/denialwm/phonewave'
+license=(LGPL-2.1-or-later)
+_src=$startdir/../../../services/fingerprint
+. "$startdir/../recipe.sh"
+# 2: OpenSSL 4; 1 linked libcrypto.so.3.
+pkgrel=2
+source=("libfprint::git+https://gitlab.freedesktop.org/libfprint/libfprint.git#commit=$_libfprint"
+        "libgusb::git+https://github.com/hughsie/libgusb.git#commit=$_gusb"
+        "quic-teec::git+https://github.com/qualcomm/quic-teec.git#commit=$_teec"
+        "qcbor::git+https://github.com/laurencelundblade/QCBOR.git#commit=$_qcbor"
+        "minkipc::git+https://github.com/qualcomm/minkipc.git#commit=$_minkipc")
+sha256sums=(SKIP SKIP SKIP SKIP SKIP)
+
+prepare() {
+  local p
+  # makepkg resets the checkouts; files earlier patches added stay.
+  git -C libfprint clean -ffdxq
+  git -C minkipc clean -ffdxq
+  for p in "$_src"/uff/libfprint/*.patch; do
+    patch -d libfprint -Np1 -s < "$p"
+  done
+  cp "$_src/uff/libfprint/uff.c" libfprint/libfprint/drivers/uff.c
+  cp "$_src/uff/libfprint/test-uff-suspend.c" libfprint/tests/test-uff-suspend.c
+  # Cross-built, the programs that list the drivers' devices cannot run
+  # here to make the hwdb and metainfo files; the phone needs neither.
+  patch -d libfprint -Np1 -s < "$startdir/libfprint-cross-build.patch"
+  rm -rf libfprint/subprojects/libgusb
+  mkdir -p libfprint/subprojects
+  cp -a libgusb libfprint/subprojects/libgusb
+  # Its build root, which libfprint includes, would hide libfprint's
+  # config.h behind its own.
+  sed -i "s/output : 'config.h'/output : 'gusb-config.h'/" libfprint/subprojects/libgusb/meson.build
+  grep -rl '"config.h"' libfprint/subprojects/libgusb/gusb libfprint/subprojects/libgusb/tools |
+    xargs sed -i 's/"config.h"/"gusb-config.h"/'
+  printf '[wrap-file]\ndirectory = libgusb\n\n[provide]\ngusb = gusb_dep\n' \
+    > libfprint/subprojects/libgusb.wrap
+  for p in "$_src"/uff/deps/minkipc/*.patch; do
+    patch -d minkipc -Np1 -s < "$p"
+  done
+  cat > cross.ini <<EOT
+[binaries]
+c = 'aarch64-linux-gnu-gcc'
+cpp = 'aarch64-linux-gnu-g++'
+ar = 'aarch64-linux-gnu-ar'
+strip = 'aarch64-linux-gnu-strip'
+pkg-config = 'pkg-config'
+
+[built-in options]
+# glib's headers declare pthread_yield again; libfprint makes that an error.
+c_args = ['--sysroot=$sysroot', '-Wno-error=redundant-decls', '-DUFF_HELPER="/usr/lib/phonewave-fingerprint/helper"']
+c_link_args = ['--sysroot=$sysroot', '-B$sysroot/usr/lib', '-Wl,-rpath-link,$sysroot/usr/lib']
+
+[properties]
+sys_root = '$sysroot'
+pkg_config_libdir = ['$sysroot/usr/lib/pkgconfig', '$sysroot/usr/share/pkgconfig']
+
+[host_machine]
+system = 'linux'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+EOT
+}
+
+build() {
+  unset PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR CFLAGS CXXFLAGS LDFLAGS
+  export PKG_CONFIG_FDO_SYSROOT_RULES=1
+  rm -rf libfprint-build uff
+  meson setup libfprint-build libfprint --cross-file cross.ini \
+    --prefix=/usr --libexecdir=lib --buildtype=release --wrap-mode=nodownload \
+    -D drivers=default -D introspection=false -D doc=false -D gtk-examples=false \
+    -D installed-tests=false -D udev_rules=disabled -D udev_hwdb=disabled \
+    -D libgusb:tests=false -D libgusb:vapi=false -D libgusb:docs=false \
+    -D libgusb:introspection=false -D libgusb:umockdev=disabled
+  # The library alone: the tests trip over the sysroot's headers here.
+  meson compile -C libfprint-build -j "$(($(nproc) - 2))" fprint-2 fp-enums.h
+
+  # The workers are static, against the cross compiler's own C library: it
+  # carries the TEE client libraries and needs nothing from the phone.
+  local out=$srcdir/uff include=$srcdir/uff/include
+  mkdir -p "$out" "$include/linux"
+  cp "$_src"/uff/include/linux/*.h "$sysroot/usr/include/linux/tee.h" "$include/linux/"
+  local cc=(aarch64-linux-gnu-gcc -std=gnu11 -D_GNU_SOURCE -fPIC -O2 -g)
+  local deps=(-DUSE_QCBOR -I"$include" -Iquic-teec/libqcomtee/include -Iqcbor/inc)
+  local f objects=()
+  for f in libqcomtee/src/qcomtee_object.c libqcomtee/src/objects/credentials_obj.c \
+      libqcomtee/src/objects/mem_obj.c; do
+    "${cc[@]}" "${deps[@]}" -Iquic-teec/libqcomtee/src -c "quic-teec/$f" -o "$out/$(basename "$f").o"
+    objects+=("$out/$(basename "$f").o")
+  done
+  aarch64-linux-gnu-ar qcs "$out/libqcomtee.a" "${objects[@]}"
+  objects=()
+  for f in UsefulBuf ieee754 qcbor_encode qcbor_decode qcbor_err_to_str; do
+    "${cc[@]}" "${deps[@]}" -c "qcbor/src/$f.c" -o "$out/$f.o"
+    objects+=("$out/$f.o")
+  done
+  aarch64-linux-gnu-ar qcs "$out/libqcbor.a" "${objects[@]}"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread \
+    -I"$include" -Iquic-teec/libqcomtee/include \
+    -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
+    "$_src/uff/uff-service-worker.c" "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/uff-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread "${deps[@]}" \
+    -Iquic-teec/libqcomtee/src -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
+    "$_src"/goodix/{goodix-service-worker,goodix-worker-ops,keymaster-shared-secret,keymaster-wrapped-key}.c \
+    "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/goodix-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread "${deps[@]}" \
+    -Iquic-teec/libqcomtee/src \
+    -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/goodix-gatekeeper"' "$_src/gatekeeper/gatekeeper-worker.c" \
+    "$_src"/goodix/{gatekeeper-qcomtee,gatekeeper,keymaster-shared-secret}.c \
+    "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/goodix-gatekeeper-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static \
+    -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/trusty-gatekeeper"' \
+    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-trusty}.c -o "$out/trusty-gatekeeper-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static \
+    -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/trustonic-gatekeeper"' \
+    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-trustonic}.c -o "$out/trustonic-gatekeeper-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static \
+    -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/beanpod-gatekeeper"' \
+    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-beanpod}.c -o "$out/beanpod-gatekeeper-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -O2 -g -static -pthread "${deps[@]}" \
+    -Iquic-teec/libqcomtee/src -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
+    "$_src"/goodix/{secure-storage-service,secure-storage}.c \
+    "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/goodix-secure-storage"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread "${deps[@]}" \
+    -Iquic-teec/libqcomtee/src -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
+    "$_src"/jiiov/{jiiov-worker,anc-protocol}.c "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/jiiov-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -I"$include" \
+    "$_src/g6/g6-worker.c" -o "$out/g6-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -I"$include" \
+    "$_src/g3s/g3s-worker.c" -o "$out/g3s-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread \
+    "$_src/g3s/trustonic-daemon.c" -o "$out/trustonic-daemon"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -I"$include" \
+    "$_src/fpc/fpc-worker.c" -o "$out/fpc-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -I"$include" \
+    "$_src/gf3626/gf3626-worker.c" -o "$out/gf3626-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread \
+    "$_src/fpc/beanpod-daemon.c" -o "$out/beanpod-daemon"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static \
+    "$_src/uff/uff-touch-contact.c" -o "$out/touch"
+
+  cargo build --release --locked --target "$TARGET" \
+    --manifest-path "$_src/uff/helper/Cargo.toml" --target-dir "$srcdir/helper-target"
+
+  local protocol
+  for protocol in "$_src/uff/protocol/denial-fingerprint-v1.xml" \
+      /usr/share/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml; do
+    wayland-scanner client-header "$protocol" "$out/$(basename "$protocol" .xml | sed 's/-v1$//')-client-protocol.h"
+    wayland-scanner private-code "$protocol" "$out/$(basename "$protocol" .xml | sed 's/-v1$//')-protocol.c"
+  done
+  aarch64-linux-gnu-gcc --sysroot="$sysroot" -B"$sysroot/usr/lib" -O2 -g -Wall -Wextra -Werror \
+    -I"$out" -I"$include" -I"$sysroot/usr/include" "$_src/uff/uff-denial-presentation.c" "$out"/*-protocol.c \
+    -Wl,-rpath-link,"$sysroot/usr/lib" -lwayland-client -o "$out/presentation"
+
+  # Host tests of the wire formats and the JIIOV worker's file service, built
+  # for this machine: image/pack turns check() off. LeakSanitizer cannot run
+  # under ptrace sandboxes.
+  local tests=$srcdir/host-tests t
+  cc=(gcc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g
+    -fsanitize=address,undefined -pthread -I"$_src/uff/include"
+    -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn})
+  mkdir -p "$tests"
+  for t in jiiov/test-files jiiov/test-protocol; do
+    "${cc[@]}" "$_src/$t.c" "$_src/jiiov/anc-protocol.c" -o "$tests/${t#*/}"
+  done
+  for t in uff/test-wire uff/test-contact; do
+    "${cc[@]}" "$_src/$t.c" -o "$tests/${t#*/}"
+  done
+  "${cc[@]}" "$_src/g6/test-packets.c" -o "$tests/test-g6-packets"
+  "${cc[@]}" "$_src/g3s/test-packets.c" -o "$tests/test-g3s-packets"
+  "${cc[@]}" "$_src/gf3626/test-packets.c" -o "$tests/test-gf3626-packets"
+  for t in test_gatekeeper_worker test_gatekeeper_trusty; do
+    "${cc[@]}" "$_src/gatekeeper/$t.c" -o "$tests/$t"
+  done
+  for t in test-files test-protocol test-wire test-contact test-g6-packets test-g3s-packets test-gf3626-packets test_gatekeeper_worker test_gatekeeper_trusty; do
+    ASAN_OPTIONS=detect_leaks=0 "$tests/$t" > /dev/null
+  done
+}
+
+package_libfprint-phonewave() {
+  pkgdesc='Library for fingerprint readers, with the uff driver for phone sensors'
+  # makepkg pins libcrypto.so to the soname it links, so a new OpenSSL
+  # waits for a rebuild instead of breaking the library.
+  depends=(glib2 libgudev libgusb libcrypto.so pixman)
+  provides=("libfprint=$_libfprint_version" libfprint-2.so=2-64)
+  conflicts=(libfprint)
+  meson install -C libfprint-build --destdir "$pkgdir" --skip-subprojects --no-rebuild
+}
+
+package_fingerprint-phonewave() {
+  depends=(fprintd libfprint-phonewave wayland util-linux)
+  local lib=$pkgdir/usr/lib/phonewave-fingerprint
+  install -Dm755 "helper-target/$TARGET/release/phonewave-fingerprint-helper" "$lib/helper"
+  install -Dm755 "$_src/uff/calibration" "$lib/calibration"
+  install -Dm755 uff/uff-worker uff/goodix-worker uff/jiiov-worker uff/g6-worker uff/g3s-worker \
+    uff/fpc-worker uff/gf3626-worker uff/trustonic-daemon uff/beanpod-daemon uff/presentation uff/touch \
+    uff/goodix-gatekeeper-worker uff/goodix-secure-storage \
+    uff/trusty-gatekeeper-worker uff/trustonic-gatekeeper-worker uff/beanpod-gatekeeper-worker -t "$lib"
+  # Goodix's PIN provider and secure storage, which a phone turns on from its
+  # boot image's tail, linking fprintd-goodix.conf as an fprintd drop-in.
+  install -Dm644 "$_src"/goodix/system/{goodix-secure-storage.service,run-goodix-persist.mount,goodix-gatekeeper.socket,goodix-gatekeeper@.service} \
+    -t "$pkgdir/usr/lib/systemd/system"
+  # The G6's resident session, which the Pixel 6 turns on from its tail.
+  install -Dm644 "$_src/g6/system/g6-resident.service" -t "$pkgdir/usr/lib/systemd/system"
+  # Trustonic TEE daemon and Goodix G3s resident session, for MediaTek Trustonic phones.
+  install -Dm644 "$_src"/g3s/system/{trustonic-daemon.service,g3s-resident.service} \
+    -t "$pkgdir/usr/lib/systemd/system"
+  # Beanpod TEE daemon and resident sessions, for MediaTek Beanpod iSEE devices.
+  install -Dm644 "$_src"/fpc/system/{beanpod-daemon.service,fpc-resident.service} \
+    "$_src/gf3626/system/gf3626-resident.service" \
+    -t "$pkgdir/usr/lib/systemd/system"
+  # Trusty's, Trustonic's, and Beanpod's PIN providers, turned on from the phone's tail.
+  install -Dm644 "$_src"/gatekeeper/system/{trusty-gatekeeper.socket,trusty-gatekeeper@.service,trustonic-gatekeeper.socket,trustonic-gatekeeper@.service,beanpod-gatekeeper.socket,beanpod-gatekeeper@.service} \
+    -t "$pkgdir/usr/lib/systemd/system"
+  install -Dm644 "$_src/goodix/system/fprintd-goodix.conf" "$lib/fprintd-goodix.conf"
+  install -Dm644 "$_src/goodix/system/gatekeeper.sysusers" "$pkgdir/usr/lib/sysusers.d/gatekeeper.conf"
+  install -Dm644 "$_src/uff/system/phonewave-fingerprint-calibration.service" \
+    "$pkgdir/usr/lib/systemd/system/phonewave-fingerprint-calibration.service"
+  install -Dm644 "$_src/uff/system/fprintd.conf" \
+    "$pkgdir/usr/lib/systemd/system/fprintd.service.d/50-phonewave-fingerprint.conf"
+  install -Dm644 "$_src/uff/system/phonewave-fingerprint.tmpfiles" \
+    "$pkgdir/usr/lib/tmpfiles.d/phonewave-fingerprint.conf"
+}
