@@ -29,18 +29,12 @@ T=$(mktemp -d)
 trap 'rm -rf $T' EXIT
 mkdir $T/device
 cp -a $HERE/tail/. $T/device/
-# The firmware that overrides linux-firmware's, laid out as the tail's
-# firmware/ at the names the kernel asks for. These come from this phone's
-# stock vendor partition (the vault's firmware/tail/ ORIGIN-mainline.txt):
-# the GPU microcode and the board's zap shader (qcom/gen80000_*), and the
-# WCN7860 Wi-Fi firmware (ath12k/WCN7860/hw2.0). The Bluetooth RAM patch and
-# NVM (qca/gngbtnv20.bin, qca/gngbtfw20.mbn) come from the stock bluetooth
-# partition and are carried in tail/firmware/. The ADSP and CDSP firmware is
-# bound from the phone's own modem partition (tail/stock-firmware.conf).
-(cd $V/firmware/tail && sha256sum -c --quiet SHA256SUMS)
-mkdir $T/device/firmware
-(cd $V/firmware/tail && find ath12k/WCN7860 qcom/gen80000_zap.mbn qcom/gen80000_sqe.fw \
-	qcom/gen80000_gmu.bin qcom/gen80000_aqe.fw -type f -print0 | cpio -0 -pdm --quiet $T/device/firmware)
+# All the firmware the tail carries is in tail/firmware/ at the names the
+# kernel asks for: the GPU microcode and the board's zap shader
+# (qcom/gen80000_*), the WCN7860 Wi-Fi firmware (ath12k/WCN7860/hw2.0) and
+# its Bluetooth RAM patch and NVM (qca/gng*), each mapped from this phone's
+# stock partitions. The ADSP and CDSP firmware is bound from the phone's own
+# modem partition (tail/stock-firmware.conf).
 ${HERE:h:h:h}/image/boot-tail $OUT $T/device $T/tail.erofs
 
 mkdir -p $V/boot

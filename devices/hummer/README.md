@@ -15,10 +15,12 @@ and the `oneplus,hummer-aa590` panel driver).
 | UFS | works (all GPT partitions by PARTNAME) |
 | ADSP/CDSP firmware | bound from the stock `modem` partition (stock-firmware.conf) |
 | GPU (Adreno gen80000) | carried in `boot/tail/firmware/qcom/` (`gen80000_{sqe.fw,gmu.bin,aqe.fw,zap.mbn}`, from the stock vendor firmware) |
-| Wi-Fi (WCN7860 / ath12k) | not yet in the tail: needs `ath12k/WCN7860/hw2.0/*` mapped from the stock `firmware_mnt/image/peach/` (`amss20.bin`, `Data20.msc`, `bdwlan.eXX`) |
+| Wi-Fi (WCN7860 / ath12k) | firmware mapped from the stock `firmware_mnt/image/peach/` into `boot/tail/firmware/ath12k/WCN7860/hw2.0/`; PCIe0 enabled in the DTS, brought up with the ADSP/CDSP batch |
 | Bluetooth (WCN7860) | qca/gngbtfw20.mbn + qca/gngbtnv20.bin carried in `boot/tail/firmware/qca/` |
+| Haptics (PMIH0108 HAP530 LRA) | `qcom,spmi-haptics` node added in the DTS (`CONFIG_INPUT_QCOM_SPMI_HAPTICS=y`), pending test |
 | Charging (SC8517) | not ported; the i2c hub QUP (geniqup@9c0000) is disabled in the DTS until its AHB clock is fixed |
-| Audio, cameras, NFC, IR | not ported |
+| Audio, cameras, NFC | not ported (ADSP/CDSP remoteprocs enabled in the DTS) |
+| IR blaster | `spi5` + `ir-spi-led` added in the DTS (`CONFIG_IR_SPI=y`), pending test |
 
 ## Boot tail
 
@@ -33,12 +35,47 @@ and the `oneplus,hummer-aa590` panel driver).
 - `firmware/qcom/gen80000_{aqe.fw,gmu.bin,sqe.fw,zap.mbn}`: the Adreno GPU
   firmware and zap shader from the stock vendor firmware (the zap shader
   sits outside `qcom/sm8750/oneplus/hummer/` because stock-firmware bind-mounts
-  the modem firmware over that folder).
+  the modem firmware over that folder);
+- `firmware/ath12k/WCN7860/hw2.0/{amss.bin,aux_ucode.bin,m3.bin,qdss.cfg,regdb.bin,board.bin}`:
+  the WCN7860 Wi-Fi firmware (ath12k), mapped from the stock vendor
+  `firmware_mnt/image/peach/` (identical to the Pad 3's, same firmware
+  release `WLAN.GNG.1.0-03342-...-1.81206.153`).
 
-The WCN7860 Wi-Fi set is still missing from the tail.
+## Wi-Fi
+
+The WCN7860 (PCI 17cb:110e) on PCIe0 runs on ath12k, which asks for
+`ath12k/WCN7860/hw2.0/{amss,aux_ucode,m3,regdb,board}.bin` and `qdss.cfg`.
+The tail carries the stock `peach/` files under those names:
+
+| Stock file | Installed as |
+| --- | --- |
+| `amss20.bin` | `amss.bin` |
+| `aux_ucode20.elf` | `aux_ucode.bin` |
+| `phy_ucode20.elf` | `m3.bin` |
+| `qdss_trace_config_v2.cfg` | `qdss.cfg` |
+| `regdb.bin` | `regdb.bin` |
+| `bdwlan.elf` | `board.bin` |
+
+`Data20.msc` is the stock CNSS WLAN configuration and is not requested by
+the mainline driver; `bdwlan.eXX` are per-board variants of the reference
+`bdwlan.elf`.
 
 ## Build
 
 `boot/build-boot.sh N` uses the linux-perpetua build tree, the device vault
 (`device-vault/hummer/stock/boot_b-template.img` from the original ColorOS
 `boot_b`, firmware/tail, boot output) and `image/boot-tail`.
+
+The `.github/workflows/hummer.yml` workflow of the linux-perpetua fork also
+packs the tail into the `linux-perpetua-hummer-<sha>` artifact
+(`release/tail.erofs`): it checks out this repository's `hummer` branch and
+runs `phonewave/image/boot-tail release/devices-1-hummer
+phonewave/devices/hummer/boot/tail release/tail.erofs`, so everything the
+tail carries is in `boot/tail/` and nothing is fetched from the vault.
+Locally, pack the boot image from the artifact's `Image` and `tail.erofs`
+with the stock template:
+
+```sh
+node pack-boot.mjs boot boot_b-template.img release/devices-1-hummer/artifacts/Image \
+  boot-hummer.img --tail release/tail.erofs
+```
