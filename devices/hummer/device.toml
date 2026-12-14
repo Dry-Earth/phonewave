@@ -1,0 +1,20 @@
+# OnePlus Ace 5 Pro (PKR110), SoC SM8750 ("sun").
+codename = "hummer"
+model = "OnePlus Ace 5 Pro"
+chassis = "handset"
+soc = "sm8750"
+dtb = "qcom/sm8750-oneplus-hummer.dtb"
+
+[display]
+# BOE AA590, one command-mode DSI link with DSC, driven by the in-tree
+# panel-oneplus-hummer-aa590 driver.
+panel = "oneplus,hummer-aa590"
+resolution = [1264, 2780]
+refresh_hz = [60, 120]
+
+[touch]
+# Synaptics S3910 (TouchComm) on SPI4, in-tree synaptics_tcm_spi.
+controller = "syna,s3910"
+
+# No [haptics] yet: the vibration motor driver is not ported.
+# No [rtc] section: the device tree describes no RTC node.
