@@ -16,5 +16,9 @@ refresh_hz = [60, 120]
 # Synaptics S3910 (TouchComm) on SPI4, in-tree synaptics_tcm_spi.
 controller = "syna,s3910"
 
-# No [haptics] yet: the vibration motor driver is not ported.
+[haptics]
+# PMIH0108 HAP530 LRA (qcom,spmi-haptics), vmax 1260 mV, LRA period 5882 us.
+actuator = "PMIH0108 HAP530 LRA"
+input_name = "qcom-spmi-haptics"
+
 # No [rtc] section: the device tree describes no RTC node.
