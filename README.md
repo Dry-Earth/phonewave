@@ -46,6 +46,8 @@ Apps and their libraries are not part of Phonewave; they live in
 |---|---|---|
 | `aston` | OnePlus 12R | SM8550 |
 | `barbet` | Google Pixel 5a | SM7250 |
+| `erhai` | OnePlus Pad 3 | SM8750 |
+| `hummer` | OnePlus Ace 5 Pro | SM8750 |
 | `roadstr` | Motorola Edge 70 | Eliza |
 | `iceland` | OnePlus Pad 4 | Kaanapali (SM8850) |
 | `pong` | Nothing Phone (2) | SM8475 |
