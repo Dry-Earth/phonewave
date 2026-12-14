@@ -14,8 +14,8 @@ and the `oneplus,hummer-aa590` panel driver).
 | USB gadget (ECM + ACM) | works |
 | UFS | works (all GPT partitions by PARTNAME) |
 | ADSP/CDSP firmware | bound from the stock `modem` partition (stock-firmware.conf) |
-| GPU (Adreno gen80000) | needs the stock `gen80000_*` firmware in the boot tail (not yet in the vault) |
-| Wi-Fi (WCN7860 / ath12k) | needs the WCN7860 firmware (from the stock modem partition's `image/peach/` or vendor, not yet in the vault) |
+| GPU (Adreno gen80000) | carried in `boot/tail/firmware/qcom/` (`gen80000_{sqe.fw,gmu.bin,aqe.fw,zap.mbn}`, from the stock vendor firmware) |
+| Wi-Fi (WCN7860 / ath12k) | not yet in the tail: needs `ath12k/WCN7860/hw2.0/*` mapped from the stock `firmware_mnt/image/peach/` (`amss20.bin`, `Data20.msc`, `bdwlan.eXX`) |
 | Bluetooth (WCN7860) | qca/gngbtfw20.mbn + qca/gngbtnv20.bin carried in `boot/tail/firmware/qca/` |
 | Charging (SC8517) | not ported; the i2c hub QUP (geniqup@9c0000) is disabled in the DTS until its AHB clock is fixed |
 | Audio, cameras, NFC, IR | not ported |
@@ -28,12 +28,14 @@ and the `oneplus,hummer-aa590` panel driver).
   firmware from the booted slot's `modem` partition (`image/` folder) to
   `qcom/sm8750/oneplus/hummer`;
 - `firmware/qca/gngbtfw20.mbn` and `firmware/qca/gngbtnv20.bin`: the WCN7860
-  Bluetooth RAM patch (ELF) and NVM, extracted from the stock `bluetooth`
-  partition (`image/brhbtfw20.mbn`, `image/brhbtnv20.bin`).
+  Bluetooth RAM patch (ELF) and NVM, pulled from the stock `bluetooth`
+  partition (`gngbtfw20.mbn`, `gngbtnv20.bin`);
+- `firmware/qcom/gen80000_{aqe.fw,gmu.bin,sqe.fw,zap.mbn}`: the Adreno GPU
+  firmware and zap shader from the stock vendor firmware (the zap shader
+  sits outside `qcom/sm8750/oneplus/hummer/` because stock-firmware bind-mounts
+  the modem firmware over that folder).
 
-The GPU microcode/zap shader and the WCN7860 Wi-Fi set are not in the tail
-yet: they live in the stock vendor partition and still need to be copied to
-`boot/tail/firmware/` (or the vault's `firmware/tail/`).
+The WCN7860 Wi-Fi set is still missing from the tail.
 
 ## Build
 
