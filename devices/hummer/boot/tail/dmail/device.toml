@@ -1,0 +1,12 @@
+# dmail needs a [data] section to start. The IPA endpoints are the generic
+# Qualcomm ones every phone in the tree uses; the SM8750 IPA itself is not
+# described in linux-perpetua yet, so data stays off until it is. AT, QMI
+# and the modem's own boot still work, which is what Location1 (GNSS) and
+# calls need.
+[data]
+ipa_netdev = "rmnet_ipa0"
+dpm = { ep_type = "embedded", iface = 1, rx = 2, tx = 24 }
+qmap = "v5"
+dl_datagrams = 16
+dl_datagram_size = 8192
+mtu_max = 1492
