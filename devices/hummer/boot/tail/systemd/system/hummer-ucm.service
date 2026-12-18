@@ -1,0 +1,15 @@
+[Unit]
+Description=Install the OnePlus Ace 5 Pro ALSA UCM profile and WirePlumber rule
+After=local-fs.target systemd-remount-fs.service
+Before=multi-user.target sound.target
+ConditionPathExists=/usr/lib/modules
+
+[Service]
+Type=oneshot
+# The boot tail is mounted at /usr/lib/modules/<uname -r>/. Install the card's
+# UCM profile before the user session's PipeWire/WirePlumber opens the card.
+ExecStart=/bin/sh -c 'for s in /usr/lib/modules/*/libexec/hummer-ucm.sh; do [ -f "$$s" ] && exec /bin/sh "$$s"; done'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
