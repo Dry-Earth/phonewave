@@ -1,0 +1,6 @@
+# OnePlus Ace 5 Pro (hummer) main camera: Sony IMX906 with GT9772 VCM.
+role = "main"
+
+[focus]
+travel = [0, 1023]
+start = 511
