@@ -28,3 +28,10 @@ for w in /usr/lib/modules/*/wireplumber; do
 	mkdir -p /usr/share/wireplumber/wireplumber.conf.d
 	cp -a "$w"/. /usr/share/wireplumber/wireplumber.conf.d/
 done
+
+# Sensor profiles braun needs but the base image does not carry yet (IMX906).
+for b in /usr/lib/modules/*/braun/sensors; do
+	[ -d "$b" ] || continue
+	mkdir -p /usr/share/braun/sensors
+	cp -a "$b"/. /usr/share/braun/sensors/
+done
