@@ -1,0 +1,15 @@
+[Unit]
+Description=Hummer USB serial root shell on ttyGS0
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'exec /bin/sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+Restart=always
+RestartSec=1
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
