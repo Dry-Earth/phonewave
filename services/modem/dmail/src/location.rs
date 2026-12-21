@@ -159,31 +159,46 @@ pub async fn operation_mode(loc: &Client) -> Result<u32, Error> {
         .ok_or(Error::Malformed("operation mode"))
 }
 
+/// The event mask as a 64-bit value: the PDS v2 service on SM8750 takes
+/// the mask in eight bytes and calls a four-byte one a malformed message,
+/// while older modems take four bytes.
+const EVENT_MASK: u64 = EVENT_POSITION
+    | EVENT_SATELLITES
+    | EVENT_INJECT_TIME
+    | EVENT_XTRA_WANTED
+    | EVENT_ENGINE_STATE
+    | EVENT_FIX_SESSION;
+
 /// Asks for position and satellite reports, and for the engine's requests.
 pub async fn register(loc: &Client) -> Result<(), Error> {
-    match register_as(loc, CLIENT_TYPE).await {
-        Err(e) => match fallback_client_type(&e) {
-            Some(client_type) => register_as(loc, client_type).await,
-            None => Err(e),
-        },
-        ok => ok,
+    let mut last = None;
+    // The SM8750 PDS v2 service wants the mask in eight bytes; older
+    // modems (the 12R, SM8850) want four. Try both, and for each the
+    // privileged client type before the framework one.
+    for wide in [true, false] {
+        match register_as(loc, CLIENT_TYPE, wide).await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if matches!(e, Error::Qmi(INVALID_ARGUMENT))
+                    && register_as(loc, CLIENT_TYPE_FALLBACK, wide).await.is_ok()
+                {
+                    return Ok(());
+                }
+                last = Some(e);
+            }
+        }
     }
+    Err(last.unwrap_or(Error::Malformed("register events")))
 }
 
-/// The client type to retry with when the modem turns the first one down.
-fn fallback_client_type(error: &Error) -> Option<u32> {
-    matches!(error, Error::Qmi(INVALID_ARGUMENT)).then_some(CLIENT_TYPE_FALLBACK)
-}
-
-async fn register_as(loc: &Client, client_type: u32) -> Result<(), Error> {
-    let mask = EVENT_POSITION
-        | EVENT_SATELLITES
-        | EVENT_INJECT_TIME
-        | EVENT_XTRA_WANTED
-        | EVENT_ENGINE_STATE
-        | EVENT_FIX_SESSION;
+async fn register_as(loc: &Client, client_type: u32, wide: bool) -> Result<(), Error> {
+    let mask = if wide {
+        EVENT_MASK.to_le_bytes().to_vec()
+    } else {
+        (EVENT_MASK as u32).to_le_bytes().to_vec()
+    };
     let msg = Message::request(REGISTER_EVENTS)
-        .with(0x01, mask.to_le_bytes())
+        .with(0x01, mask)
         .with(0x11, client_type.to_le_bytes());
     loc.call(msg, TIMEOUT).await.map(drop)
 }
