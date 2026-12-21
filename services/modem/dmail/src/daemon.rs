@@ -1370,7 +1370,7 @@ impl Life {
             .add_address(LINK, s.address, s.prefix)
             .map_err(net)?;
         self.netlink
-            .add_default_route(LINK, ROUTE_METRIC)
+            .add_default_route(LINK, cfg.route_metric.unwrap_or(ROUTE_METRIC))
             .map_err(net)?;
         let dns: Vec<_> = s.dns.iter().map(ToString::to_string).collect();
         log(format!(
