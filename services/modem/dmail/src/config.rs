@@ -65,6 +65,8 @@ pub struct DataConfig {
     pub dl_datagrams: u32,
     pub dl_datagram_size: u32,
     pub mtu_max: u32,
+    /// Override the default route metric (10000), for devices that prefer cellular.
+    pub route_metric: Option<u32>,
 }
 
 /// A SIT modem: its port and what the CP needs before it registers. See

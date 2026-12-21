@@ -105,7 +105,7 @@ pub fn parse_serving(msg: &Message) -> Result<Serving, Error> {
         let mcc = u16::from_le_bytes([*p.first()?, *p.get(1)?]);
         let mnc = u16::from_le_bytes([*p.get(2)?, *p.get(3)?]);
         let len = *p.get(4)? as usize;
-        let name = String::from_utf8_lossy(p.get(5..5 + len)?).into_owned();
+        let name = operator_name(p.get(5..5 + len)?);
         Some((mcc, mnc, name))
     });
     Ok(Serving {
@@ -115,6 +115,24 @@ pub fn parse_serving(msg: &Message) -> Result<Serving, Error> {
         roaming,
         plmn,
     })
+}
+
+// SM8750 firmware may return the PLMN description as UCS-2LE instead of
+// UTF-8. Keep valid UTF-8 names intact and only try UTF-16LE for invalid UTF-8.
+fn operator_name(bytes: &[u8]) -> String {
+    if let Ok(name) = std::str::from_utf8(bytes) {
+        return name.into();
+    }
+    if bytes.len().is_multiple_of(2) {
+        let units: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        if let Ok(name) = String::from_utf16(&units) {
+            return name;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 pub async fn serving(nas: &Client) -> Result<Serving, Error> {
