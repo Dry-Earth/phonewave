@@ -1,0 +1,14 @@
+{
+  "sensor": "jiiov-jv0307",
+  "output": "DSI-1",
+  "panel_name": "oneplus,hummer-aa590",
+  "panel_width": 1264,
+  "panel_height": 2780,
+  "x": 530,
+  "y": 2401,
+  "width": 204,
+  "height": 204,
+  "max_duration_ms": 10000,
+  "settle_ms": 100,
+  "illumination_backend": "panel_fd"
+}
