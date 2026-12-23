@@ -543,6 +543,20 @@ static int jv_set_hmac_key(struct qcomtee_object *root, struct qcomtee_object *a
     km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
     if (!sret) { off = jv_le32(resp + 4); len = jv_le32(resp + 8); }
     fprintf(stderr, "keymaster64 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n", sret, out, km_status, off, len);
+    if (!sret && km_status != 0) {
+        static const uint32_t args[] = { 0, 1, 3, 4, 5 };
+        for (size_t a = 0; a < sizeof(args) / sizeof(args[0]); a++) {
+            uint32_t reqa[2] = { 0x205, args[a] };
+            memset(resp, 0, 4096); out = 0;
+            sret = jv_km64_send(km, reqa, 8, resp, 4096, &out);
+            km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
+            off = (!sret && out >= 12) ? jv_le32(resp + 4) : 0;
+            len = (!sret && out >= 12) ? jv_le32(resp + 8) : 0;
+            fprintf(stderr, "keymaster64 0x205/%u ret=%d out=%zu status=%d off=%d len=%d\n",
+                    args[a], sret, out, km_status, off, len);
+            if (!sret && km_status == 0 && len > 0) break;
+        }
+    }
     if (!sret && km_status == -10020) {
         uint32_t *g = (uint32_t *)req;
         g[0] = 0x220e; g[1] = 4;
