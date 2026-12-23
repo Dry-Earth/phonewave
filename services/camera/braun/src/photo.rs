@@ -277,6 +277,7 @@ pub fn develop(
     stride: usize,
     base: f32,
     digital: f32,
+    sensitivity: f32,
     zoom: f32,
     size: Option<(u32, u32)>,
     rendering: &Rendering,
@@ -417,12 +418,10 @@ pub fn develop(
         Some(size) => fit(pixels, out_width, out_height, size),
         None => (pixels, out_width, out_height),
     };
-    let denoise = if digital > 1.0 || base > 100_000.0 {
-        0.7
-    } else {
-        0.45
-    };
-    isp::finish_rgb(&mut pixels, out_width, out_height, 0.6, denoise);
+    let noise = (sensitivity.max(1.0).log2() / 7.0).clamp(0.0, 1.0);
+    let denoise = 0.35 + 0.45 * noise;
+    let sharpen = 0.65 - 0.30 * noise;
+    isp::finish_rgb(&mut pixels, out_width, out_height, sharpen, denoise);
     let mut file = std::io::BufWriter::new(out);
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, QUALITY)
         .encode(
