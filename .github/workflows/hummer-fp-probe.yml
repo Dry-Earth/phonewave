@@ -29,7 +29,6 @@ jobs:
           set -eu
           out=$PWD/out; include=$PWD/services/fingerprint/uff/include
           mkdir -p "$out" "$include/linux"
-          cp services/fingerprint/uff/include/linux/*.h "$include/linux/"
           cp /usr/include/linux/tee.h "$include/linux/" 2>/dev/null || cp /usr/aarch64-linux-gnu/include/linux/tee.h "$include/linux/"
           cc="aarch64-linux-gnu-gcc -std=gnu11 -D_GNU_SOURCE -fPIC -O2 -g"
           deps="-DUSE_QCBOR -I$include -Iquic-teec/libqcomtee/include -Iqcbor/inc"
