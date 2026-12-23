@@ -864,7 +864,7 @@ impl GpuSession {
         rendering: &Rendering,
         digital: f32,
         zoom: f32,
-    ) -> Result<(&[u8], usize, usize, Stats), String> {
+    ) -> Result<(&mut [u8], usize, usize, Stats), String> {
         let cells_x = camera.width as usize / 2;
         let cells_y = camera.height as usize / 2;
         let (seen_x, seen_y) = isp::cropped(cells_x, cells_y, zoom);
@@ -1071,7 +1071,7 @@ impl GpuSession {
         let stats = isp::stats_from_raw(&histogram, zones, counts, luminance, stats_cells);
 
         // SAFETY: out_buf is mapped for at least out_bytes and GPU writes are visible.
-        let bgra = unsafe { std::slice::from_raw_parts(self.out_buf.ptr, out_bytes) };
+        let bgra = unsafe { std::slice::from_raw_parts_mut(self.out_buf.ptr, out_bytes) };
         Ok((bgra, out_width, out_height, stats))
     }
 }

@@ -413,10 +413,16 @@ pub fn develop(
     }
     drop(rgb);
     let (pixels, out_width, out_height) = crop(pixels, out_width, out_height, zoom);
-    let (pixels, out_width, out_height) = match size {
+    let (mut pixels, out_width, out_height) = match size {
         Some(size) => fit(pixels, out_width, out_height, size),
         None => (pixels, out_width, out_height),
     };
+    let denoise = if digital > 1.0 || base > 100_000.0 {
+        0.7
+    } else {
+        0.45
+    };
+    isp::finish_rgb(&mut pixels, out_width, out_height, 0.6, denoise);
     let mut file = std::io::BufWriter::new(out);
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, QUALITY)
         .encode(

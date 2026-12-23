@@ -355,7 +355,7 @@ impl Session {
                         );
                         let (w, h) = (preview.width, preview.height);
                         let preview = cpu_preview.insert(preview);
-                        (preview.bgra.as_slice(), w, h, stats)
+                        (preview.bgra.as_mut_slice(), w, h, stats)
                     }
                 }
             } else {
@@ -370,8 +370,14 @@ impl Session {
                 );
                 let (w, h) = (preview.width, preview.height);
                 let preview = cpu_preview.insert(preview);
-                (preview.bgra.as_slice(), w, h, stats)
+                (preview.bgra.as_mut_slice(), w, h, stats)
             };
+            let denoise = if exposure.gain > 4.0 || exposure.digital > 1.5 {
+                0.65
+            } else {
+                0.45
+            };
+            isp::finish_bgra(bgra, pw, ph, 0.55, denoise);
             since_exposure += 1;
             if since_exposure >= AE_EVERY
                 && let Some(next) = isp::meter(&stats, exposure, &camera)
