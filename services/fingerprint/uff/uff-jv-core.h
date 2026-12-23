@@ -35,6 +35,8 @@ static void (*uff_heartbeat)(void);
 static int uff_power_control = -1;
 static int uff_cleanup_ok;
 static char uff_sensor_name[40] = "G_OPTICAL_JV0301";
+static struct qcomtee_object *uff_app_loader;
+static char uff_km_path[1024];
 
 static struct qcomtee_param input(void *p, size_t n)
 { return (struct qcomtee_param){.attr = QCOMTEE_UBUF_INPUT, .ubuf = {p, n}}; }
@@ -491,6 +493,59 @@ out:
     return ret;
 }
 
+/* Parse the keymaster64 TA's 0x205/2 response, then forward the whole
+ * 256-byte response to uff_jv as SET_HMACKEY, exactly like the HAL. */
+static int jv_set_hmac_key(struct qcomtee_object *root, struct qcomtee_object *app)
+{
+    if (!uff_app_loader || !uff_km_path[0]) return -1;
+    FILE *f = fopen(uff_km_path, "rb");
+    if (!f) { perror(uff_km_path); return -1; }
+    if (fseek(f, 0, SEEK_END)) { fclose(f); return -1; }
+    long size = ftell(f);
+    if (size < 64 || size > 4 * 1024 * 1024 || fseek(f, 0, SEEK_SET)) { fclose(f); return -1; }
+    unsigned char *elf = malloc((size_t)size);
+    if (!elf) { fclose(f); return -1; }
+    if (fread(elf, 1, (size_t)size, f) != (size_t)size || memcmp(elf, "\177ELF\002\001", 6)) { free(elf); fclose(f); return -1; }
+    fclose(f);
+    char dist[64] = {0};
+    struct qcomtee_param load_args[] = {
+        input(elf, (size_t)size), input((void *)"keymaster64", 13), output(dist, sizeof(dist)), object_out()
+    };
+    int lret = invoke(uff_app_loader, "load keymaster64", 1, load_args, 4);
+    if (lret || !load_args[3].object) { free(elf); fprintf(stderr, "keymaster64 load failed (%d)\n", lret); return -1; }
+    free(elf);
+    struct qcomtee_object *km = load_args[3].object;
+    uint32_t km_req[2] = { 0x205, 2 };
+    unsigned char km_resp[256] = {0};
+    uint32_t is64 = 1;
+    struct qcomtee_param send_args[] = {
+        input(km_req, sizeof(km_req)), input(km_resp, sizeof(km_resp)),
+        input(&is64, 0), input(&is64, 4),
+        output(km_req, sizeof(km_req)), output(km_resp, sizeof(km_resp)),
+        object_in(NULL), object_in(NULL), object_in(NULL), object_in(NULL)
+    };
+    int sret = invoke(km, "keymaster64 sendRequest", 0, send_args, 10);
+    size_t out_len = send_args[5].ubuf.size;
+    int32_t km_status = 0; uint32_t off = 0, len = 0;
+    if (!sret && out_len >= 12) {
+        memcpy(&km_status, km_resp, 4); memcpy(&off, km_resp + 4, 4); memcpy(&len, km_resp + 8, 4);
+    } else km_status = -1;
+    fprintf(stderr, "keymaster64 0x205/2 ret=%d out=%zu status=%d off=%u len=%u\n",
+            sret, out_len, km_status, off, len);
+    int uret = invoke(km, "unload keymaster64", 2, NULL, 0);
+    qcomtee_object_refs_dec(km);
+    if (uret) fprintf(stderr, "keymaster64 unload failed\n");
+    if (sret || km_status || !len) return -1;
+    uint32_t msg[0x130 / 4] = { 2, 0x7e4 };
+    msg[2] = UINT32_MAX;
+    memcpy((char *)msg + 0x30, km_resp, sizeof(km_resp));
+    int st = uff_command(root, app, msg, sizeof(msg));
+    fprintf(stderr, "SET_HMACKEY status=%d\n", st);
+    explicit_bzero(km_resp, sizeof(km_resp));
+    explicit_bzero(msg, sizeof(msg));
+    return st ? -1 : 0;
+}
+
 static int jv_load_calibration(struct qcomtee_object *root, struct qcomtee_object *app)
 {
     const char *path = JV_CALI_DIR "/fingerprint_cali.bin";
@@ -549,6 +604,7 @@ static int prepare_sensor(struct qcomtee_object *root, struct qcomtee_object *ap
         uint32_t init2[0x1c0 / 4] = { 2, 0x7d0 };
         if (uff_command(root, app, init2, sizeof(init2))) { fprintf(stderr, "FPCORE REINIT failed\n"); return -1; }
     }
+    if (jv_set_hmac_key(root, app)) fprintf(stderr, "HMAC key setup failed (continuing)\n");
     return 0;
 }
 
@@ -569,8 +625,15 @@ static int uff_run_device(const char *mode, const char *firmware,
     if (device_identity()) { fputs("No OPLUS UFF sensor driver\n", stderr); return 1; }
     snprintf(spi_path, sizeof(spi_path), "%s", firmware);
     char *slash = strrchr(spi_path, '/');
-    if (slash) snprintf(slash + 1, sizeof(spi_path) - (size_t)(slash + 1 - spi_path), "uff_spi.elf");
-    else snprintf(spi_path, sizeof(spi_path), "uff_spi.elf");
+    if (slash) {
+        snprintf(slash + 1, sizeof(spi_path) - (size_t)(slash + 1 - spi_path), "uff_spi.elf");
+        snprintf(uff_km_path, sizeof(uff_km_path), "%s", firmware);
+        char *ks = strrchr(uff_km_path, '/');
+        snprintf(ks + 1, sizeof(uff_km_path) - (size_t)(ks + 1 - uff_km_path), "keymaster64.elf");
+    } else {
+        snprintf(spi_path, sizeof(spi_path), "uff_spi.elf");
+        snprintf(uff_km_path, sizeof(uff_km_path), "keymaster64.elf");
+    }
     setvbuf(stderr, NULL, _IONBF, 0); setvbuf(stdout, NULL, _IONBF, 0);
     root = qcomtee_object_root_init("/dev/tee0", tee_call, NULL, NULL);
     if (!root) goto out;
@@ -601,6 +664,7 @@ static int uff_run_device(const char *mode, const char *firmware,
     usleep(100000);
     if (prepare && jv_storage_start(&files, root, env)) { fprintf(stderr, "listener setup failed\n"); goto out; }
     files_started = prepare;
+    uff_app_loader = loader;
     app = jv_load_app(root, loader, "uff_jv", firmware);
     if (!app) { fprintf(stderr, "load uff_jv failed\n"); goto out; }
     owned = 1;
