@@ -244,18 +244,18 @@ pub struct Tone {
 /// between the points, a straight gain below the first.
 const TONE_POINTS: [(f32, f32); 14] = [
     (0.003, 0.0008),
-    (0.01, 0.0014),
-    (0.02, 0.003),
-    (0.04, 0.0095),
-    (0.07, 0.029),
-    (0.1, 0.057),
-    (0.15, 0.10),
-    (0.22, 0.16),
-    (0.35, 0.25),
-    (0.55, 0.38),
-    (0.8, 0.58),
-    (1.1, 0.75),
-    (1.6, 0.88),
+    (0.01, 0.0016),
+    (0.02, 0.0036),
+    (0.04, 0.0105),
+    (0.07, 0.031),
+    (0.1, 0.060),
+    (0.15, 0.108),
+    (0.22, 0.178),
+    (0.35, 0.27),
+    (0.55, 0.40),
+    (0.8, 0.60),
+    (1.1, 0.77),
+    (1.6, 0.89),
     (TONE_RANGE, 1.0),
 ];
 /// Scene light shown as white.
@@ -345,8 +345,8 @@ fn tone_curve(light: f32) -> f32 {
 /// The colour look, learned with the curve: hue turned 4 degrees toward
 /// blue about the grey axis, after the sensor's matrix, saturation as it
 /// is. Linear, so it folds into the matrix.
-const LOOK_SATURATION: f32 = 1.0;
-const LOOK_HUE_DEGREES: f32 = -4.0;
+const LOOK_SATURATION: f32 = 1.06;
+const LOOK_HUE_DEGREES: f32 = -2.0;
 
 pub fn look(ccm: [f32; 9]) -> [f32; 9] {
     let luma = [0.2126f32, 0.7152, 0.0722];
@@ -394,6 +394,96 @@ pub fn srgb(v: f32) -> f32 {
         v * 12.92
     } else {
         1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Finishes a display-encoded RGB image: gentle edge-preserving noise
+/// reduction in flat areas and an unsharp mask on luma where there is detail.
+pub fn finish_rgb(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    sharpen: f32,
+    denoise: f32,
+) {
+    finish_pixels(pixels, width, height, 3, 0, 2, sharpen, denoise);
+}
+
+/// The same finish for a BGRA preview buffer.
+pub fn finish_bgra(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    sharpen: f32,
+    denoise: f32,
+) {
+    finish_pixels(pixels, width, height, 4, 2, 0, sharpen, denoise);
+}
+
+fn finish_pixels(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    red: usize,
+    blue: usize,
+    sharpen: f32,
+    denoise: f32,
+) {
+    if width < 3 || height < 3 || pixels.len() < width * height * channels {
+        return;
+    }
+    let luma: Vec<i16> = pixels
+        .chunks_exact(channels)
+        .map(|p| {
+            ((i32::from(p[red]) * 77 + i32::from(p[1]) * 150 + i32::from(p[blue]) * 29) >> 8)
+                as i16
+        })
+        .collect();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let at = y * width + x;
+            let center = i32::from(luma[at]);
+            let left = i32::from(luma[at - 1]);
+            let right = i32::from(luma[at + 1]);
+            let up = i32::from(luma[at - width]);
+            let down = i32::from(luma[at + width]);
+            let sum = left
+                + right
+                + up
+                + down
+                + i32::from(luma[at - width - 1])
+                + i32::from(luma[at - width + 1])
+                + i32::from(luma[at + width - 1])
+                + i32::from(luma[at + width + 1])
+                + center;
+            let average = sum as f32 / 9.0;
+            let variation = ((left - center).abs()
+                + (right - center).abs()
+                + (up - center).abs()
+                + (down - center).abs()) as f32
+                / 4.0;
+            let base = center as f32;
+            let target = if variation <= 6.0 {
+                base + (average - base) * denoise
+            } else {
+                let detail = base - average;
+                if detail.abs() > 1.5 {
+                    base + detail * sharpen
+                } else {
+                    base
+                }
+            };
+            let delta = (target - base).round() as i32;
+            if delta == 0 {
+                continue;
+            }
+            let pixel = at * channels;
+            for channel in [red, 1, blue] {
+                let value = (i32::from(pixels[pixel + channel]) + delta).clamp(0, 255);
+                pixels[pixel + channel] = value as u8;
+            }
+        }
     }
 }
 
