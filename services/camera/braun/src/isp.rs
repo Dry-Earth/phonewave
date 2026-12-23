@@ -379,6 +379,227 @@ pub fn srgb(v: f32) -> f32 {
     }
 }
 
+/// A 2D affine map of continuous pixel coordinates.
+#[derive(Clone, Copy, Debug)]
+struct Affine {
+    a: f32,
+    b: f32,
+    tx: f32,
+    c: f32,
+    d: f32,
+    ty: f32,
+}
+
+impl Affine {
+    const IDENTITY: Self = Self {
+        a: 1.0,
+        b: 0.0,
+        tx: 0.0,
+        c: 0.0,
+        d: 1.0,
+        ty: 0.0,
+    };
+
+    fn apply(self, x: f32, y: f32) -> (f32, f32) {
+        (
+            self.a * x + self.b * y + self.tx,
+            self.c * x + self.d * y + self.ty,
+        )
+    }
+
+    fn inverse(self) -> Option<Self> {
+        let det = self.a * self.d - self.b * self.c;
+        if !det.is_finite() || det.abs() < 1e-12 {
+            return None;
+        }
+        let a = self.d / det;
+        let b = -self.b / det;
+        let c = -self.c / det;
+        let d = self.a / det;
+        Some(Self {
+            a,
+            b,
+            tx: -(a * self.tx + b * self.ty),
+            c,
+            d,
+            ty: -(c * self.tx + d * self.ty),
+        })
+    }
+}
+
+/// Undoes the wide lens's barrel distortion on an upright BGRA preview using
+/// the module's calibration mesh. The preview may be cropped and subsampled
+/// by `zoom` and the preview step.
+pub fn undistort_preview(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    camera: &Camera,
+    zoom: f32,
+) {
+    if camera.distortion.is_none() {
+        return;
+    }
+    let cells_x = camera.width as usize / 2;
+    let cells_y = camera.height as usize / 2;
+    let (seen_x, seen_y) = cropped(cells_x, cells_y, zoom);
+    let (first_x, first_y) = ((cells_x - seen_x) / 2, (cells_y - seen_y) / 2);
+    let step = seen_x.div_ceil(PREVIEW_CELLS).max(1);
+    let cells_w = seen_x / step;
+    let cells_h = seen_y / step;
+    let (out_w, out_h) = turned(cells_w, cells_h, camera.rotation);
+    if out_w != width || out_h != height {
+        return;
+    }
+    let out_wf = width as f32;
+    let cells_wf = cells_w as f32;
+    let cells_hf = cells_h as f32;
+    let raw_w = camera.width as f32;
+    let raw_h = camera.height as f32;
+    let first_x = first_x as f32;
+    let first_y = first_y as f32;
+    let step = step as f32;
+    let mirror = camera.mirror;
+    let rotation = camera.rotation;
+    let to_full = |ox: f32, oy: f32| -> (f32, f32) {
+        let ux = if mirror { out_wf - ox } else { ox };
+        let uy = oy;
+        let (xc, yc) = match rotation {
+            90 => (uy, cells_hf - ux),
+            180 => (cells_wf - ux, cells_hf - uy),
+            270 => (cells_wf - uy, ux),
+            _ => (ux, uy),
+        };
+        let rx = 2.0 * step * xc + (2.0 * first_x - step + 1.0);
+        let ry = 2.0 * step * yc + (2.0 * first_y - step + 1.0);
+        match rotation {
+            90 => (raw_h - ry, rx),
+            180 => (raw_w - rx, raw_h - ry),
+            270 => (ry, raw_w - rx),
+            _ => (rx, ry),
+        }
+    };
+    let origin = to_full(0.0, 0.0);
+    let along_x = to_full(1.0, 0.0);
+    let along_y = to_full(0.0, 1.0);
+    let forward = Affine {
+        a: along_x.0 - origin.0,
+        b: along_y.0 - origin.0,
+        tx: origin.0,
+        c: along_x.1 - origin.1,
+        d: along_y.1 - origin.1,
+        ty: origin.1,
+    };
+    let Some(backward) = forward.inverse() else {
+        return;
+    };
+    undistort_pixels(pixels, width, height, 4, camera, forward, backward);
+}
+
+/// Lens distortion correction for a full upright RGB photo, before cropping
+/// or scaling for zoom and output size.
+pub fn undistort_rgb(pixels: &mut [u8], width: usize, height: usize, camera: &Camera) {
+    undistort_pixels(
+        pixels,
+        width,
+        height,
+        3,
+        camera,
+        Affine::IDENTITY,
+        Affine::IDENTITY,
+    );
+}
+
+fn undistort_pixels(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    camera: &Camera,
+    to_full: Affine,
+    from_full: Affine,
+) {
+    let Some(d) = &camera.distortion else {
+        return;
+    };
+    if width < 2
+        || height < 2
+        || pixels.len() < width * height * channels
+        || d.cols < 2
+        || d.rows < 2
+        || d.x.len() != d.cols * d.rows
+        || d.y.len() != d.cols * d.rows
+        || !d.fx.is_finite()
+        || !d.fy.is_finite()
+        || d.fx == 0.0
+        || d.fy == 0.0
+        || !d.dx.is_finite()
+        || !d.dy.is_finite()
+        || d.dx == 0.0
+        || d.dy == 0.0
+    {
+        return;
+    }
+    let source = pixels.to_vec();
+    let max_x = width - 1;
+    let max_y = height - 1;
+    let grid_x = (d.cols - 1) as f32;
+    let grid_y = (d.rows - 1) as f32;
+    let sample = |x: f32, y: f32, dest: &mut [u8]| {
+        let x = x.clamp(0.0, max_x as f32);
+        let y = y.clamp(0.0, max_y as f32);
+        let x0 = x.floor() as usize;
+        let y0 = y.floor() as usize;
+        let x1 = (x0 + 1).min(max_x);
+        let y1 = (y0 + 1).min(max_y);
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let i00 = (y0 * width + x0) * channels;
+        let i10 = (y0 * width + x1) * channels;
+        let i01 = (y1 * width + x0) * channels;
+        let i11 = (y1 * width + x1) * channels;
+        for channel in 0..channels {
+            let top = f32::from(source[i00 + channel]) * (1.0 - fx)
+                + f32::from(source[i10 + channel]) * fx;
+            let bottom = f32::from(source[i01 + channel]) * (1.0 - fx)
+                + f32::from(source[i11 + channel]) * fx;
+            dest[channel] = (top * (1.0 - fy) + bottom * fy)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    };
+    for oy in 0..height {
+        for ox in 0..width {
+            let (full_x, full_y) =
+                to_full.apply(ox as f32 + 0.5, oy as f32 + 0.5);
+            let u = (full_x - d.cx) / d.fx;
+            let v = (full_y - d.cy) / d.fy;
+            let gx = ((u - d.x0) / d.dx).clamp(0.0, grid_x);
+            let gy = ((v - d.y0) / d.dy).clamp(0.0, grid_y);
+            let ix = gx.floor() as usize;
+            let iy = gy.floor() as usize;
+            let ix1 = (ix + 1).min(d.cols - 1);
+            let iy1 = (iy + 1).min(d.rows - 1);
+            let tx = gx - ix as f32;
+            let ty = gy - iy as f32;
+            let grid = |values: &[f32]| {
+                let a = values[iy * d.cols + ix];
+                let b = values[iy * d.cols + ix1];
+                let c = values[iy1 * d.cols + ix];
+                let e = values[iy1 * d.cols + ix1];
+                (a * (1.0 - tx) + b * tx) * (1.0 - ty) + (c * (1.0 - tx) + e * tx) * ty
+            };
+            let xs = grid(&d.x);
+            let ys = grid(&d.y);
+            let source_x = d.cx + xs * d.fx;
+            let source_y = d.cy + ys * d.fy;
+            let (pixel_x, pixel_y) = from_full.apply(source_x, source_y);
+            let dest = (oy * width + ox) * channels;
+            sample(pixel_x - 0.5, pixel_y - 0.5, &mut pixels[dest..dest + channels]);
+        }
+    }
+}
+
 /// Finishes a display-encoded RGB image: gentle edge-preserving noise
 /// reduction in flat areas and an unsharp mask on luma where there is detail.
 pub fn finish_rgb(

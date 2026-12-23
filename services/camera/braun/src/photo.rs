@@ -413,6 +413,7 @@ pub fn develop(
         }
     }
     drop(rgb);
+    isp::undistort_rgb(&mut pixels, out_width, out_height, camera);
     let (pixels, out_width, out_height) = crop(pixels, out_width, out_height, zoom);
     let (mut pixels, out_width, out_height) = match size {
         Some(size) => fit(pixels, out_width, out_height, size),

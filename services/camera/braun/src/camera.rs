@@ -213,6 +213,25 @@ pub struct Lens {
     pub start: u32,
 }
 
+/// Lens distortion calibration: a grid of source normalized coordinates for
+/// a uniform grid of ideal normalized coordinates, the first node at `x0`/`y0`
+/// and the next `dx`/`dy` away.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Distortion {
+    pub fx: f32,
+    pub fy: f32,
+    pub cx: f32,
+    pub cy: f32,
+    pub cols: usize,
+    pub rows: usize,
+    pub x0: f32,
+    pub dx: f32,
+    pub y0: f32,
+    pub dy: f32,
+    pub x: Vec<f32>,
+    pub y: Vec<f32>,
+}
+
 pub struct Camera {
     /// How clients name it: the sensor's driver, with its I2C address when
     /// the phone has two of the same sensor. Also its calibration's name.
@@ -235,6 +254,8 @@ pub struct Camera {
     pub width: u32,
     pub height: u32,
     pub bayer: Bayer,
+    /// Lens distortion calibration, where the module has one.
+    pub distortion: Option<Distortion>,
     /// In 10-bit codes.
     pub black: f32,
     /// A raw sample at or over this is clipped.
@@ -536,6 +557,7 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         width: format.width,
         height: format.height,
         bayer,
+        distortion: None,
         black: sensor_profile.black.unwrap_or(BLACK),
         clip: sensor_profile.white.unwrap_or(WHITE),
         line_us,
@@ -563,6 +585,26 @@ fn clockwise(correction: u32) -> u32 {
 }
 
 fn calibrate(camera: &mut Camera, calibration: &Calibration) {
+    if let Some(distortion) = &calibration.distortion {
+        let nodes = distortion.cols.saturating_mul(distortion.rows);
+        if distortion.cols >= 2
+            && distortion.rows >= 2
+            && distortion.x.len() == nodes
+            && distortion.y.len() == nodes
+            && distortion.fx > 0.0
+            && distortion.fy > 0.0
+            && distortion.dx.is_finite()
+            && distortion.dy.is_finite()
+            && distortion.dx != 0.0
+            && distortion.dy != 0.0
+        {
+            camera.distortion = Some(distortion.clone());
+        } else {
+            camera
+                .notes
+                .push("distortion grid has the wrong size: ignored".into());
+        }
+    }
     camera.role = calibration.role;
     camera.zoom = calibration
         .zoom

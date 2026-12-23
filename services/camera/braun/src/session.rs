@@ -376,6 +376,7 @@ impl Session {
                 let preview = cpu_preview.insert(preview);
                 (preview.bgra.as_mut_slice(), w, h, stats)
             };
+            isp::undistort_preview(bgra, pw, ph, &camera, self.zoom);
             let sensitivity = (exposure.gain * exposure.digital).max(1.0);
             let noise = (sensitivity.log2() / 7.0).clamp(0.0, 1.0);
             let denoise = 0.35 + 0.45 * noise;

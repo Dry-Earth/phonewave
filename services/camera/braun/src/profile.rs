@@ -15,7 +15,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::camera::{Ccm, Colour, LocusPoint, Role, SHADING_NODES, Shading};
+use crate::camera::{Ccm, Colour, Distortion, LocusPoint, Role, SHADING_NODES, Shading};
 
 pub const SENSORS: &str = "/usr/share/braun/sensors";
 pub const CALIBRATION: &str = "/etc/braun";
@@ -54,6 +54,7 @@ pub struct Calibration {
     /// correction, as the kernel states it) where the device tree is wrong.
     pub rotation: Option<u32>,
     pub focus: Option<Focus>,
+    pub distortion: Option<Distortion>,
     #[serde(default)]
     pub locus: Vec<LocusPoint>,
     #[serde(default)]
