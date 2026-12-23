@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'services/fingerprint/uff/hummer-fp-probe.c'
+      - 'services/fingerprint/uff/hummer-fp-files.h'
       - '.github/workflows/hummer-fp-probe.yml'
   workflow_dispatch:
 
