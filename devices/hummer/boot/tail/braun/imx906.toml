@@ -4,7 +4,7 @@
 role = "main"
 
 [focus]
-travel = [223, 864]
+travel = [0, 1023]
 start = 511
 
 # Stock AWB reference points (blackbody and daylight); "High CCT" stores no
