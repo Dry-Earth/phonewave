@@ -44,14 +44,28 @@ static int hfd(int handle)
     return hfs.files[handle - 100];
 }
 
+static int hmkdirs(const char *host)
+{
+    char dir[256]; snprintf(dir, sizeof(dir), "%s", host);
+    for (char *p = dir + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        if (mkdir(dir, 0700) && errno != EEXIST) return -1;
+        *p = '/';
+    }
+    return 0;
+}
+
 static int hfs_open(const tz_file_open_req_t *r)
 {
     hlog("FS open", r->pathname, sizeof(r->pathname));
     printf("HUMMER FS flags=0x%x\n", r->flags);
     char host[256];
     if (hmap(r->pathname, host, sizeof(host))) return -1;
-    if (r->flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) { errno = EROFS; return -1; }
-    int fd = open(host, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    int write = r->flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND);
+    if (write && hmkdirs(host)) return -1;
+    int fd = open(host, (write ? (r->flags | O_CLOEXEC) : O_RDONLY | O_CLOEXEC) | O_NOFOLLOW,
+                  write ? 0600 : 0);
     if (fd < 0) { printf("HUMMER FS open host=%s errno=%d\n", host, errno); return -1; }
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > 4 * 1024 * 1024) {
@@ -108,6 +122,15 @@ static int hfs_dispatch(void *memory)
         if (fd >= 0) { ret = close(fd); hfs.files[r->fd - 100] = -1; }
         break;
     }
+    case TZ_FS_MSG_CMD_FILE_WRITE: {
+        const tz_file_write_req_t *r = (void *)request;
+        int fd = hfd(r->fd);
+        if (fd >= 0 && r->count <= sizeof(r->buf)) {
+            do { ret = write(fd, r->buf, r->count); } while (ret < 0 && errno == EINTR);
+            printf("HUMMER FS write handle=%d count=%u -> %d\n", r->fd, r->count, ret);
+        }
+        break;
+    }
     case TZ_FS_MSG_CMD_FILE_GET_ERRNO:
         ret = hfs.last_errno; break;
     default:
@@ -132,7 +155,34 @@ static int hg_dispatch(void *memory)
     if (req.cmd_id == TZ_GPFS_MSG_CMD_GPFS_VERSION) {
         tz_gpfile_version_rsp_t *v = memory; v->version = 2; v->err = 0; return 0;
     }
-    if (req.cmd_id == 1 || req.cmd_id == 2 || req.cmd_id == 3) {
+    if (req.cmd_id == 1) {
+        const tz_gpfile_write_req_t *w = memory;
+        hlog("GP write", w->pathname, sizeof(w->pathname));
+        printf("HUMMER GP write offset=%d count=%u backup=%u\n", w->offset, w->count, w->backup);
+        char host[256]; uint32_t written = 0; int error = 0;
+        if (hmap(w->pathname, host, sizeof(host)) || hmkdirs(host)) error = errno ? errno : EACCES;
+        else {
+            int fd = open(host, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+            if (fd < 0) error = errno;
+            else {
+                const unsigned char *payload = (const unsigned char *)memory + 0x110;
+                while (written < w->count) {
+                    ssize_t n = pwrite(fd, payload + written, w->count - written, w->offset + written);
+                    if (n < 0 && errno == EINTR) continue;
+                    if (n <= 0) { error = n < 0 ? errno : EIO; break; }
+                    written += (uint32_t)n;
+                }
+                if (!error && fsync(fd)) error = errno;
+                close(fd);
+            }
+        }
+        memset(memory, 0, GPFILE_SERVICE_BUF_LEN);
+        memcpy(memory, &req.cmd_id, 4); memcpy((char *)memory + 4, &error, 4);
+        memcpy((char *)memory + 8, &written, 4);
+        printf("HUMMER GP write -> written=%u err=%d\n", written, error);
+        return 0;
+    }
+    if (req.cmd_id == 2 || req.cmd_id == 3) {
         out->err = EROFS; return 0;
     }
     if (req.cmd_id == 0 || req.cmd_id == TZ_GPFS_MSG_CMD_PERSIST_FILE_READ ||
