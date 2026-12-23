@@ -476,7 +476,7 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
     if (invoke(app, "UFF sendRequest", 0, args, 10)) goto out;
     if (args[5].ubuf.size < 20) goto out;
     memcpy(packet, mapping, size);
-    if (packet[0] == 2 && (packet[1] == 2005 || packet[1] == 2004 || packet[1] == 2003 || packet[1] == 2008)) {
+    if (packet[0] == 2 && (packet[1] == 2005 || packet[1] == 2004 || packet[1] == 2003 || packet[1] == 2008 || packet[1] == 2102)) {
         fprintf(stderr, "JV cmd=%u rsp:", packet[1]);
         for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", rsp[i]);
         fprintf(stderr, "\nJV cmd=%u data:", packet[1]);
