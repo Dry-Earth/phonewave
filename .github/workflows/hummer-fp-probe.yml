@@ -5,6 +5,8 @@ on:
     paths:
       - 'services/fingerprint/uff/hummer-fp-probe.c'
       - 'services/fingerprint/uff/hummer-fp-files.h'
+      - 'services/fingerprint/uff/uff-jv-core.h'
+      - 'services/fingerprint/uff/uff-jv-worker.c'
       - '.github/workflows/hummer-fp-probe.yml'
   workflow_dispatch:
 
@@ -49,8 +51,14 @@ jobs:
             -I"$include" -Iquic-teec/libqcomtee/include \
             -Iminkipc/listeners/libfsservice/fs -Iminkipc/listeners/libfsservice/gpfs -Iminkipc/listeners/libfsservice/cmn \
             services/fingerprint/uff/hummer-fp-probe.c $objs -lm -o "$out/hummer-fp-probe"
-          file "$out/hummer-fp-probe"
+          aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -O2 -static -pthread \
+            -I"$include" -Iquic-teec/libqcomtee/include \
+            -Iminkipc/listeners/libfsservice/fs -Iminkipc/listeners/libfsservice/gpfs -Iminkipc/listeners/libfsservice/cmn \
+            services/fingerprint/uff/uff-jv-worker.c $objs -lm -o "$out/uff-jv-worker"
+          file "$out/hummer-fp-probe" "$out/uff-jv-worker"
       - uses: actions/upload-artifact@v4
         with:
           name: hummer-fp-probe
-          path: out/hummer-fp-probe
+          path: |
+            out/hummer-fp-probe
+            out/uff-jv-worker
