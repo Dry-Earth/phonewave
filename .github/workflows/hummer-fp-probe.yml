@@ -24,6 +24,9 @@ jobs:
           git init qcbor
           git -C qcbor fetch --depth 1 https://github.com/laurencelundblade/QCBOR.git a3fce5f34d7b30f12d7b9161185171c6fe137737
           git -C qcbor checkout FETCH_HEAD
+          git init minkipc
+          git -C minkipc fetch --depth 1 https://github.com/qualcomm/minkipc.git 6ab4aedfbbacd366f0e064c1c72b09ad54b31761
+          git -C minkipc checkout FETCH_HEAD
       - name: Build
         run: |
           set -eu
@@ -43,6 +46,7 @@ jobs:
           done
           aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -O2 -static -pthread \
             -I"$include" -Iquic-teec/libqcomtee/include \
+            -Iminkipc/listeners/libfsservice/fs -Iminkipc/listeners/libfsservice/gpfs -Iminkipc/listeners/libfsservice/cmn \
             services/fingerprint/uff/hummer-fp-probe.c $objs -lm -o "$out/hummer-fp-probe"
           file "$out/hummer-fp-probe"
       - uses: actions/upload-artifact@v4
