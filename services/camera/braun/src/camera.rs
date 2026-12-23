@@ -371,6 +371,19 @@ pub fn discover() -> Discovery {
             Err(error) => camera.notes.push(format!("{error}: untuned")),
         }
     }
+    // Main first, then front, then the other rear cameras: Android's camera
+    // provider keeps the first rear and first front where apps expect the
+    // default rear and selfie cameras, and the phone's stock Camera IDs have
+    // the same order (main, front, ultrawide, macro).
+    cameras.sort_by_key(|camera| match camera.role {
+        Some(Role::Main) => 0,
+        _ if camera.facing == Facing::Front => 1,
+        Some(Role::Ultrawide) => 2,
+        Some(Role::Telephoto) => 3,
+        Some(Role::Auxiliary) => 4,
+        _ if camera.facing == Facing::Back => 5,
+        _ => 6,
+    });
     Discovery { cameras, skipped }
 }
 

@@ -1,0 +1,32 @@
+name: hummer-braun
+
+on:
+  push:
+    paths:
+      - 'services/camera/braun/**'
+      - '.github/workflows/hummer-braun.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross compiler and Rust target
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          rustup target add aarch64-unknown-linux-gnu
+      - name: Build braun
+        working-directory: services/camera/braun
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --locked --target aarch64-unknown-linux-gnu
+          file target/aarch64-unknown-linux-gnu/release/braun target/aarch64-unknown-linux-gnu/release/braunctl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: braun-hummer
+          path: |
+            services/camera/braun/target/aarch64-unknown-linux-gnu/release/braun
+            services/camera/braun/target/aarch64-unknown-linux-gnu/release/braunctl
