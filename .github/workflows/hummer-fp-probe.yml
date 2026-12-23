@@ -43,7 +43,7 @@ jobs:
           done
           aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -O2 -static -pthread \
             -I"$include" -Iquic-teec/libqcomtee/include \
-            services/fingerprint/uff/hummer-fp-probe.c $objs -o "$out/hummer-fp-probe"
+            services/fingerprint/uff/hummer-fp-probe.c $objs -lm -o "$out/hummer-fp-probe"
           file "$out/hummer-fp-probe"
       - uses: actions/upload-artifact@v4
         with:
