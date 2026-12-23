@@ -493,8 +493,26 @@ out:
     return ret;
 }
 
+static int jv_km64_send(struct qcomtee_object *km, void *req, size_t req_len,
+                        void *resp, size_t resp_cap, size_t *out_len)
+{
+    uint32_t is64 = 1;
+    struct qcomtee_param send_args[] = {
+        input(req, req_len), input(resp, resp_cap),
+        input(&is64, 0), input(&is64, 4),
+        output(req, req_len), output(resp, resp_cap),
+        object_in(NULL), object_in(NULL), object_in(NULL), object_in(NULL)
+    };
+    int ret = invoke(km, "keymaster64 sendRequest", 0, send_args, 10);
+    *out_len = ret ? 0 : send_args[5].ubuf.size;
+    return ret;
+}
+static int32_t jv_le32(const void *p) { uint32_t v; memcpy(&v, p, 4); return (int32_t)v; }
+
 /* Parse the keymaster64 TA's 0x205/2 response, then forward the whole
- * 256-byte response to uff_jv as SET_HMACKEY, exactly like the HAL. */
+ * 256-byte response to uff_jv as SET_HMACKEY, exactly like the HAL. If the
+ * auth-token key is not ready, negotiate the single-participant sharing as
+ * the giulia mainline work documented (0x220e GET, 0x220f COMPUTE). */
 static int jv_set_hmac_key(struct qcomtee_object *root, struct qcomtee_object *app)
 {
     if (!uff_app_loader || !uff_km_path[0]) return -1;
@@ -515,35 +533,65 @@ static int jv_set_hmac_key(struct qcomtee_object *root, struct qcomtee_object *a
     if (lret || !load_args[3].object) { free(elf); fprintf(stderr, "keymaster64 load failed (%d)\n", lret); return -1; }
     free(elf);
     struct qcomtee_object *km = load_args[3].object;
-    uint32_t km_req[2] = { 0x205, 2 };
-    unsigned char km_resp[256] = {0};
-    uint32_t is64 = 1;
-    struct qcomtee_param send_args[] = {
-        input(km_req, sizeof(km_req)), input(km_resp, sizeof(km_resp)),
-        input(&is64, 0), input(&is64, 4),
-        output(km_req, sizeof(km_req)), output(km_resp, sizeof(km_resp)),
-        object_in(NULL), object_in(NULL), object_in(NULL), object_in(NULL)
-    };
-    int sret = invoke(km, "keymaster64 sendRequest", 0, send_args, 10);
-    size_t out_len = send_args[5].ubuf.size;
-    int32_t km_status = 0; uint32_t off = 0, len = 0;
-    if (!sret && out_len >= 12) {
-        memcpy(&km_status, km_resp, 4); memcpy(&off, km_resp + 4, 4); memcpy(&len, km_resp + 8, 4);
-    } else km_status = -1;
-    fprintf(stderr, "keymaster64 0x205/2 ret=%d out=%zu status=%d off=%u len=%u\n",
-            sret, out_len, km_status, off, len);
-    int uret = invoke(km, "unload keymaster64", 2, NULL, 0);
-    qcomtee_object_refs_dec(km);
-    if (uret) fprintf(stderr, "keymaster64 unload failed\n");
-    if (sret || km_status || !len) return -1;
-    uint32_t msg[0x130 / 4] = { 2, 0x7e4 };
-    msg[2] = UINT32_MAX;
-    memcpy((char *)msg + 0x30, km_resp, sizeof(km_resp));
-    int st = uff_command(root, app, msg, sizeof(msg));
-    fprintf(stderr, "SET_HMACKEY status=%d\n", st);
-    explicit_bzero(km_resp, sizeof(km_resp));
-    explicit_bzero(msg, sizeof(msg));
-    return st ? -1 : 0;
+    unsigned char *resp = calloc(1, 4096), *req = calloc(1, 4096);
+    size_t out = 0;
+    int32_t km_status = -1, off = 0, len = 0;
+    int sret = -1;
+    if (!resp || !req) goto done;
+    uint32_t getreq[2] = { 0x205, 2 };
+    sret = jv_km64_send(km, getreq, 8, resp, 4096, &out);
+    km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
+    if (!sret) { off = jv_le32(resp + 4); len = jv_le32(resp + 8); }
+    fprintf(stderr, "keymaster64 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n", sret, out, km_status, off, len);
+    if (!sret && km_status == -10020) {
+        uint32_t *g = (uint32_t *)req;
+        g[0] = 0x220e; g[1] = 4;
+        sret = jv_km64_send(km, req, 8, resp, 4096, &out);
+        int32_t gs = (!sret && out >= 8) ? jv_le32(resp) : -1;
+        uint32_t seed_len = (gs == 0) ? (uint32_t)jv_le32(resp + 4) : 0;
+        fprintf(stderr, "keymaster64 0x220e ret=%d out=%zu status=%d seed=%u\n", sret, out, gs, seed_len);
+        if (!sret && gs == 0 && 8 + seed_len + 32 <= out) {
+            memset(req, 0, 4096);
+            g[0] = 0x220f; g[1] = 4; g[2] = 1; g[3] = seed_len;
+            memcpy(req + 16, resp + 8, seed_len + 32);
+            size_t req_len = 16 + seed_len + 32;
+            memset(resp, 0, 4096);
+            sret = jv_km64_send(km, req, req_len, resp, 4096, &out);
+            int32_t cs = (!sret && out >= 8) ? jv_le32(resp) : -1;
+            uint32_t clen = (cs == 0) ? (uint32_t)jv_le32(resp + 4) : 0;
+            fprintf(stderr, "keymaster64 0x220f ret=%d out=%zu status=%d len=%u\n", sret, out, cs, clen);
+            if (!sret && cs == 0 && clen) {
+                memset(resp, 0, 4096);
+                out = 0;
+                sret = jv_km64_send(km, getreq, 8, resp, 4096, &out);
+                km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
+                off = (!sret && out >= 12) ? jv_le32(resp + 4) : 0;
+                len = (!sret && out >= 12) ? jv_le32(resp + 8) : 0;
+                fprintf(stderr, "keymaster64 retry 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n",
+                        sret, out, km_status, off, len);
+            }
+        }
+    }
+done:
+    {
+        int uret = invoke(km, "unload keymaster64", 2, NULL, 0);
+        qcomtee_object_refs_dec(km);
+        if (uret) fprintf(stderr, "keymaster64 unload failed\n");
+    }
+    int result = -1;
+    if (!sret && km_status == 0 && len > 0 && (uint32_t)(off + len) <= 256 && off >= 0) {
+        uint32_t msg[0x130 / 4] = { 2, 0x7e4 };
+        msg[2] = UINT32_MAX;
+        memcpy((char *)msg + 0x30, resp, 256);
+        int st = uff_command(root, app, msg, sizeof(msg));
+        fprintf(stderr, "SET_HMACKEY status=%d\n", st);
+        explicit_bzero(msg, sizeof(msg));
+        result = st ? -1 : 0;
+    }
+    if (resp) explicit_bzero(resp, 4096);
+    if (req) explicit_bzero(req, 4096);
+    free(resp); free(req);
+    return result;
 }
 
 static int jv_load_calibration(struct qcomtee_object *root, struct qcomtee_object *app)
