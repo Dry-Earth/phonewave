@@ -110,9 +110,10 @@ blue = [
 ]
 
 # Lens distortion calibration from stock distortionParams.bin (IMX355 wide).
-# Header gives the distorted-frame focal length and principal point; the stored
+# Header gives the raw-frame focal length and principal point; the stored
 # 22 x 18 mesh maps an ideal rectilinear grid (step dx/dy, first node x0/y0) to
-# source sensor coordinates, both normalized by fx/fy around cx/cy.
+# source sensor coordinates, both normalized by fx/fy around cx/cy in the raw
+# sensor frame (3280 x 2464, before the 90 degree turn).
 [distortion]
 fx = 1516.8992919921875
 fy = 1515.8887939453125
