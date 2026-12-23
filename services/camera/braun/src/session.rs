@@ -481,10 +481,9 @@ fn step_sweep(
     }
     if sweep.next > 0 {
         let at = sweep.positions[sweep.next - 1];
-        sweep.scores.push((
-            at,
-            isp::sharpness_slice(bgra, width, height, sweep.x, sweep.y),
-        ));
+        let score = isp::sharpness_slice(bgra, width, height, sweep.x, sweep.y);
+        eprintln!("braun: focus {at} score {score:.6}");
+        sweep.scores.push((at, score));
     }
     if sweep.next == sweep.positions.len() {
         let best = sweep
@@ -497,6 +496,7 @@ fn step_sweep(
         if sweep.fine {
             *focus = best;
             device.focus(best)?;
+            eprintln!("braun: focus best {best}");
             return Ok(true);
         }
         sweep.fine = true;
