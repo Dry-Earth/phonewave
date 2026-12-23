@@ -478,7 +478,7 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
     memcpy(packet, mapping, size);
     if (packet[0] == 2 && (packet[1] == 2005 || packet[1] == 2004 || packet[1] == 2003 || packet[1] == 2008)) {
         fprintf(stderr, "JV cmd=%u rsp:", packet[1]);
-        for (int i = 0; i < 12; i++) fprintf(stderr, " %08x", rsp[i]);
+        for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", rsp[i]);
         fprintf(stderr, "\nJV cmd=%u data:", packet[1]);
         for (int i = 0; i < 48; i++) fprintf(stderr, " %08x", packet[i]);
         fprintf(stderr, "\n");
