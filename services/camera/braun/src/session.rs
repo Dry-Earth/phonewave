@@ -152,7 +152,10 @@ impl Sweep {
             y,
             positions: lens.travel.clone().step_by(coarse_step as usize).collect(),
             next: 0,
-            wait: 0,
+            // Let auto exposure and white balance settle: measuring the
+            // first frames while they are still moving makes the sweep pick
+            // a wrong peak.
+            wait: 12,
             scores: Vec::new(),
             fine: false,
             travel: lens.travel.clone(),
