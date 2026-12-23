@@ -454,8 +454,6 @@ pub fn undistort_preview(
     let out_wf = width as f32;
     let cells_wf = cells_w as f32;
     let cells_hf = cells_h as f32;
-    let raw_w = camera.width as f32;
-    let raw_h = camera.height as f32;
     let first_x = first_x as f32;
     let first_y = first_y as f32;
     let step = step as f32;
@@ -470,14 +468,10 @@ pub fn undistort_preview(
             270 => (cells_wf - uy, ux),
             _ => (ux, uy),
         };
-        let rx = 2.0 * step * xc + (2.0 * first_x - step + 1.0);
-        let ry = 2.0 * step * yc + (2.0 * first_y - step + 1.0);
-        match rotation {
-            90 => (raw_h - ry, rx),
-            180 => (raw_w - rx, raw_h - ry),
-            270 => (ry, raw_w - rx),
-            _ => (rx, ry),
-        }
+        (
+            2.0 * step * xc + (2.0 * first_x - step + 1.0),
+            2.0 * step * yc + (2.0 * first_y - step + 1.0),
+        )
     };
     let origin = to_full(0.0, 0.0);
     let along_x = to_full(1.0, 0.0);
@@ -497,17 +491,42 @@ pub fn undistort_preview(
 }
 
 /// Lens distortion correction for a full upright RGB photo, before cropping
-/// or scaling for zoom and output size.
+/// or scaling for zoom and output size. The calibration mesh is in the raw
+/// sensor frame, so upright photo coordinates are mapped to it and back.
 pub fn undistort_rgb(pixels: &mut [u8], width: usize, height: usize, camera: &Camera) {
-    undistort_pixels(
-        pixels,
-        width,
-        height,
-        3,
-        camera,
-        Affine::IDENTITY,
-        Affine::IDENTITY,
-    );
+    if camera.distortion.is_none() {
+        return;
+    }
+    let (out_w, out_h) = turned(camera.width as usize, camera.height as usize, camera.rotation);
+    if out_w != width || out_h != height {
+        return;
+    }
+    let raw_w = camera.width as f32;
+    let raw_h = camera.height as f32;
+    let rotation = camera.rotation;
+    let to_upright = |rx: f32, ry: f32| -> (f32, f32) {
+        match rotation {
+            90 => (raw_h - ry, rx),
+            180 => (raw_w - rx, raw_h - ry),
+            270 => (ry, raw_w - rx),
+            _ => (rx, ry),
+        }
+    };
+    let origin = to_upright(0.0, 0.0);
+    let along_x = to_upright(1.0, 0.0);
+    let along_y = to_upright(0.0, 1.0);
+    let upright = Affine {
+        a: along_x.0 - origin.0,
+        b: along_y.0 - origin.0,
+        tx: origin.0,
+        c: along_x.1 - origin.1,
+        d: along_y.1 - origin.1,
+        ty: origin.1,
+    };
+    let Some(to_raw) = upright.inverse() else {
+        return;
+    };
+    undistort_pixels(pixels, width, height, 3, camera, to_raw, upright);
 }
 
 fn undistort_pixels(

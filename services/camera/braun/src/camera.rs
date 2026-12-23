@@ -213,9 +213,9 @@ pub struct Lens {
     pub start: u32,
 }
 
-/// Lens distortion calibration: a grid of source normalized coordinates for
-/// a uniform grid of ideal normalized coordinates, the first node at `x0`/`y0`
-/// and the next `dx`/`dy` away.
+/// Lens distortion calibration in the raw sensor frame: a grid of source
+/// normalized coordinates for a uniform grid of ideal normalized coordinates,
+/// the first node at `x0`/`y0` and the next `dx`/`dy` away.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Distortion {
     pub fx: f32,
