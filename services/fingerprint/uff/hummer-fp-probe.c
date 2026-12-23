@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -81,11 +82,11 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
     clock_gettime(CLOCK_MONOTONIC, &now);
     uint64_t us = (uint64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
     memcpy((char *)packet + 0x10, &us, 8);
-    packet[6] = (uint32_t)size; packet[7] = 0;
-    memset(mapping, 0, allocation); memcpy(mapping, packet, size);
     if (qsee_override >= 0) req[0] = (uint32_t)qsee_override;
     else if (packet[0] == 2 && packet[1] < 2100 && packet[1] >= 1000) req[0] = 0xf000 + (uint32_t)size;
     else req[0] = (uint32_t)size;
+    packet[6] = (uint32_t)size; packet[7] = req[0] & 0xf000;
+    memset(mapping, 0, allocation); memcpy(mapping, packet, size);
     struct qcomtee_param args[] = {
         in(req, 64), in(rsp, 64), in(offsets, 16), in(&is64, 4),
         out(req_out, 64), out(rsp, 64),
@@ -103,6 +104,79 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
 out:
     qcomtee_memory_object_release(memory);
     return ret;
+}
+
+#include "hummer-fp-files.h"
+
+struct probe_listener {
+    struct qcomtee_object callback;
+    struct qcomtee_object *memory;
+    size_t size;
+    uint32_t id, is64;
+};
+static qcomtee_result_t listener_dispatch(struct qcomtee_object *object, qcomtee_op_t op,
+                                          struct qcomtee_param *p, int n)
+{
+    if (op == 1 && !n) return 0;
+    if (op || n != 6 || p[0].attr != QCOMTEE_UBUF_OUTPUT || p[1].attr != QCOMTEE_UBUF_OUTPUT || p[1].ubuf.size < 4) return 2;
+    for (int i = 2; i < 6; i++) if (p[i].attr != QCOMTEE_OBJREF_OUTPUT) return 2;
+    struct probe_listener *l = container_of(object, struct probe_listener, callback);
+    void *memory = qcomtee_memory_object_addr(l->memory);
+    int ret = l->id == GPFILE_SERVICE_ID ? hg_dispatch(memory) : hfs_dispatch(memory);
+    p[0].ubuf.addr = NULL; p[0].ubuf.size = 0;
+    l->is64 = 1; p[1].ubuf.addr = &l->is64; p[1].ubuf.size = 4;
+    for (int i = 2; i < 6; i++) p[i].object = NULL;
+    return ret;
+}
+static int listener_supported(qcomtee_op_t op) { return op <= 1 || op == QCOMTEE_OBJREF_OP_RELEASE; }
+static void listener_release(struct qcomtee_object *o)
+{
+    struct probe_listener *l = container_of(o, struct probe_listener, callback);
+    if (l->memory) qcomtee_memory_object_release(l->memory);
+    free(l);
+}
+static void listener_error(struct qcomtee_object *o, int e) { (void)o; if (e) fprintf(stderr, "listener error=%d\n", e); }
+static struct qcomtee_object_ops listener_ops = { .release = listener_release, .dispatch = listener_dispatch,
+    .error = listener_error, .supported = listener_supported };
+static void *listener_worker(void *root)
+{
+    for (;;) { pthread_testcancel(); if (qcomtee_object_process_one(root)) break; }
+    return NULL;
+}
+struct probe_files { struct qcomtee_object *registration; struct probe_listener *listeners[2]; pthread_t thread; int started; };
+static int files_start(struct probe_files *f, struct qcomtee_object *root, struct qcomtee_object *env)
+{
+    uint32_t id = 87;
+    struct qcomtee_param args[] = { in(&id, 4), newobj() };
+    if (invoke(env, "open IRegisterListenerCBO", 0, args, 2)) return -1;
+    f->registration = args[1].object;
+    if (pthread_create(&f->thread, NULL, listener_worker, root)) return -1;
+    f->started = 1;
+    for (int i = 0; i < 2; i++) {
+        struct probe_listener *l = calloc(1, sizeof(*l));
+        if (!l) return -1;
+        l->id = i ? GPFILE_SERVICE_ID : FILE_SERVICE_ID;
+        l->size = i ? GPFILE_SERVICE_BUF_LEN : FILE_SERVICE_BUF_LEN;
+        if (qcomtee_object_cb_init(&l->callback, &listener_ops, root)) return -1;
+        f->listeners[i] = l;
+        if (qcomtee_memory_object_alloc(l->size, root, &l->memory)) return -1;
+        memset(qcomtee_memory_object_addr(l->memory), 0, l->size);
+        qcomtee_object_refs_inc(&l->callback);
+        struct qcomtee_param reg[] = { in(&l->id, 4), obj(&l->callback), obj(l->memory) };
+        qcomtee_result_t status = UINT32_MAX;
+        int r = qcomtee_object_invoke(f->registration, 0, reg, 3, &status);
+        fprintf(stderr, "register listener %#x: transport=%d service=%d\n", l->id, r, (int32_t)status);
+        if (r) qcomtee_object_refs_dec(&l->callback);
+        if (r || status) return -1;
+    }
+    return 0;
+}
+static void files_stop(struct probe_files *f)
+{
+    if (f->registration) { qcomtee_object_refs_dec(f->registration); f->registration = NULL; }
+    if (f->started) { pthread_cancel(f->thread); pthread_join(f->thread, NULL); f->started = 0; }
+    for (int i = 0; i < 2; i++) if (f->listeners[i]) { qcomtee_object_refs_dec(&f->listeners[i]->callback); f->listeners[i] = NULL; }
+    for (int i = 0; i < 8; i++) if (hfs.files[i] >= 0) { close(hfs.files[i]); hfs.files[i] = -1; }
 }
 
 static void hexdump(const void *buf, size_t len)
@@ -197,8 +271,10 @@ int main(int argc, char **argv)
     if (invoke(spi, "unload uff_spi", 2, NULL, 0)) { fprintf(stderr, "unload uff_spi failed\n"); }
     qcomtee_object_refs_dec(spi); spi = NULL;
     usleep(100000);
+    struct probe_files files = {0};
+    files_start(&files, root, env);
     jv = load_app(root, loader, "uff_jv", argv[2]);
-    if (!jv) { fprintf(stderr, "load uff_jv failed\n"); goto out; }
+    if (!jv) { fprintf(stderr, "load uff_jv failed\n"); files_stop(&files); goto out; }
     uint32_t config[0xb0 / 4] = { 2, 0x834 };
     memcpy((char *)config + 0x30, project, strlen(project) + 1);
     memcpy((char *)config + 0x50, panel, strlen(panel) + 1);
@@ -253,6 +329,13 @@ int main(int argc, char **argv)
     }
 pre:
     {
+        uint32_t group[0x100 / 4] = { 2, 2002 };
+        group[0x30 / 4] = 941002;
+        memcpy((char *)group + 0x34, "/denial-fingerprint/uff", sizeof("/denial-fingerprint/uff"));
+        int gst = uff_command(root, jv, group, sizeof(group), -1);
+        printf("SET_ACTIVE_GROUP qsee=%d ta_status=%u\n", gst, group[2]);
+    }
+    {
         uint32_t pre[0x80 / 4] = { 2, 0x7d5 };
         int pst = uff_command(root, jv, pre, sizeof(pre), -1);
         printf("PRE_ENROLL qsee=%d ta_status=%u\n", pst, pre[2]);
@@ -272,6 +355,7 @@ pre:
 jv_out:
     invoke(jv, "unload uff_jv", 2, NULL, 0);
     qcomtee_object_refs_dec(jv);
+    files_stop(&files);
 out:
     if (spi) qcomtee_object_refs_dec(spi);
     if (loader) qcomtee_object_refs_dec(loader);
