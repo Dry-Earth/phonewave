@@ -165,6 +165,8 @@ static int uff_operate(struct qcomtee_object *root,struct qcomtee_object *app,vo
         if (!acquired && enroll) {
             uint32_t image[0xb0/4]={2,2008};
             if (uff_command(root,app,image,sizeof(image))) goto cleanup;
+            fprintf(stderr,"JV enroll image st54=%u remaining=%u id=%u st6c=%u\n",
+                    image[0x54/4],image[0x8c/4],image[0x84/4],image[0x6c/4]);
             if (!image[0x54/4]) {
                 remaining=image[0x8c/4];id=image[0x84/4];
                 if (remaining>last_remaining || remaining>100) goto cleanup;
@@ -195,9 +197,14 @@ static int uff_operate(struct qcomtee_object *root,struct qcomtee_object *app,vo
                 /* JIIOV assigns the template id when SAVE_TEMPLATE stores it;
                  * ENROLL_IMAGE may report 0, so find the new id by enumerating.
                  */
-                if (uff_simple(root,app,2009,0x80) || uff_simple(root,app,2010,0x78)) goto cleanup;
+                int sv=uff_simple(root,app,2009,0x80);
+                int pe=sv?0:uff_simple(root,app,2010,0x78);
+                fprintf(stderr,"JV save_template=%d post_enroll=%d\n",sv,pe);
+                if (sv || pe) goto cleanup;
                 enrolled=true;
-                if (uff_service_database(root,app,r) || r->count!=old_count+1) goto cleanup;
+                int lst=uff_service_database(root,app,r);
+                fprintf(stderr,"JV enumerate after save=%d count=%u want=%u\n",lst,r->count,old_count+1);
+                if (lst || r->count!=old_count+1) goto cleanup;
                 uint32_t new_id=0;
                 for (uint32_t i=0;i<r->count;i++) {
                     bool old=false;
@@ -260,6 +267,11 @@ int main(int argc,char **argv)
     int deleting=argc==4&&!strcmp(argv[1],"delete");
     if (geteuid()!=0 || (!deleting && argc!=3) || (!serving && strcmp(argv[1],"probe") && strcmp(argv[1],"open") && strcmp(argv[1],"list") && strcmp(argv[1],"check-enroll") && strcmp(argv[1],"enroll") && strcmp(argv[1],"verify") && strcmp(argv[1],"delete"))) return 2;
     if (!deleting && !strcmp(argv[1],"delete")) return 2;
+    if (!mkdir(JV_STATE_DIR,0700) || errno==EEXIST) {
+        int logfd=open(JV_STATE_DIR "/worker.log",O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC,0600);
+        if (logfd>=0) {dup2(logfd,STDERR_FILENO);close(logfd);}
+    }
+    fprintf(stderr,"=== worker %s %s ===\n",argv[1],argc>2?argv[2]:"");
     struct stat st;
     int firmware=open(argv[2],O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if (firmware<0 || fstat(firmware,&st) || !S_ISREG(st.st_mode) || st.st_uid!=0 ||
