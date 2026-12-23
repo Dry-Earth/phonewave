@@ -47,7 +47,7 @@ static int uff_enroll_setup_check(struct qcomtee_object *root,struct qcomtee_obj
     uint64_t challenge;
     memcpy(&challenge,(char *)pre+0x78,8);
     uint32_t start[0xc8/4]={2,2006};
-    start[0x30/4]=941002;start[0x7c/4]=60;
+    /* JIIOV HAL leaves these header words zero (Goodix used them). */
     /* Packed hw_auth_token-shaped native namespace metadata. Root fprintd
      * authorizes enrollment on Linux; firmware enforcement is never disabled
      * or patched. Unsupported token policy must fail, not claim readiness.
@@ -96,7 +96,7 @@ static int uff_begin_enrollment(struct qcomtee_object *root,struct qcomtee_objec
     if (uff_command(root,app,pre,sizeof(pre))) return -1;
     uint64_t challenge,native_user=941002;
     memcpy(&challenge,(char *)pre+0x78,8);
-    start[0x30/4]=941002;start[0x7c/4]=120;
+    /* JIIOV HAL leaves start[0x30] and start[0x7c] zero. */
     memcpy((char *)start+0x36,&challenge,8);
     memcpy((char *)start+0x3e,&native_user,8);
     int status=uff_command(root,app,start,sizeof(start));
@@ -106,7 +106,7 @@ static int uff_begin_enrollment(struct qcomtee_object *root,struct qcomtee_objec
 static int uff_acquire(struct qcomtee_object *root,struct qcomtee_object *app,int mode)
 {
     uint32_t capture[0xb8/4]={2,2004},feature[0xa0/4]={2,2003};
-    capture[0x34/4]=mode;capture[0x38/4]=1;
+    capture[0x34/4]=mode; /* HAL leaves capture[0x38] zero for JIIOV. */
     struct tm date;time_t now=time(NULL);
     if (!localtime_r(&now,&date)) return -1;
     capture[0x4c/4]=(date.tm_year<<16)|(date.tm_mon<<8)|date.tm_mday;
@@ -153,7 +153,7 @@ static int uff_operate(struct qcomtee_object *root,struct qcomtee_object *app,vo
         char command[16];
         if (worker_control(command,120000) || strcmp(command,"capture")) goto cleanup;
         if (enroll) {
-            uint32_t down[0x90/4]={2,2007};down[0x44/4]=1000;
+            uint32_t down[0x90/4]={2,2007};down[0x44/4]=38;
             if (uff_command(root,app,down,sizeof(down))) goto cleanup;
         } else {
             uint32_t start[0xa0/4]={2,2013};start[0x44/4]=1;start[0x48/4]=1000;
