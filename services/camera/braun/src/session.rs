@@ -520,7 +520,12 @@ fn burst(device: &mut Device, exposure: Exposure) -> std::io::Result<Vec<Group>>
     let camera = device.camera.clone();
     let mut groups = Vec::new();
     for (factor, count) in BRACKET {
-        let group_exposure = Exposure::of(exposure.on_sensor(&camera) * factor, &camera);
+        let total = exposure.on_sensor(&camera) * factor;
+        let group_exposure = if factor > 1.0 {
+            Exposure::of_with_max(total, &camera, camera.max_lines_still)
+        } else {
+            Exposure::of(total, &camera)
+        };
         device.expose(group_exposure.lines, group_exposure.gain)?;
         for _ in 0..SETTLE {
             device.frame()?;

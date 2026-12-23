@@ -76,11 +76,18 @@ impl Exposure {
     /// The longest time first, then analogue gain, then digital gain, for
     /// `total` microseconds x gain.
     pub fn of(total: f32, camera: &Camera) -> Self {
-        let longest = camera.max_lines as f32 * camera.line_us;
+        Self::of_with_max(total, camera, camera.max_lines)
+    }
+
+    /// Like `of`, but allowing up to `max_lines` exposure lines (a photo's
+    /// long frames raise the sensor's vertical blanking to collect more light).
+    pub fn of_with_max(total: f32, camera: &Camera, max_lines: u32) -> Self {
+        let max_lines = max_lines.max(camera.min_lines);
+        let longest = max_lines as f32 * camera.line_us;
         let time = total.clamp(camera.min_lines as f32 * camera.line_us, longest);
         let step = camera.line_step;
         let lines = ((time / camera.line_us) as u32 / step * step)
-            .clamp(camera.min_lines, camera.max_lines);
+            .clamp(camera.min_lines, max_lines);
         let gain = (total / (lines as f32 * camera.line_us)).clamp(1.0, camera.max_gain);
         // The gain the sensor will really apply.
         let gain = camera.applied_gain(gain);

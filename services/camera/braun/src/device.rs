@@ -55,6 +55,8 @@ pub struct Device {
     video: File,
     buffers: Vec<Mapping>,
     stride: usize,
+    /// Vertical blanking lines currently programmed on the sensor.
+    vblank: u32,
     /// A frame is out with the caller.
     held: Option<u32>,
 }
@@ -165,6 +167,9 @@ impl Device {
             request.flags = 0;
             ioctl(&video, v4l2::VIDIOC_REQBUFS, &mut request)?;
         }
+        let vblank = v4l2::value(&sensor, cid::VBLANK)
+            .unwrap_or(camera.vblank_default as i64)
+            .max(0) as u32;
         let mut device = Self {
             camera,
             sensor,
@@ -172,6 +177,7 @@ impl Device {
             video,
             buffers: Vec::new(),
             stride,
+            vblank,
             held: None,
         };
         for index in 0..request.count {
@@ -327,7 +333,16 @@ impl Device {
 
     /// Sets the exposure in lines and the analogue gain, when its codes are
     /// known; the sensor takes them a few frames later.
-    pub fn expose(&self, lines: u32, gain: f32) -> io::Result<()> {
+    pub fn expose(&mut self, lines: u32, gain: f32) -> io::Result<()> {
+        let want_vblank = if lines > self.camera.max_lines {
+            self.camera.vblank_max
+        } else {
+            self.camera.vblank_default
+        };
+        if want_vblank != self.vblank {
+            v4l2::set(&self.sensor, cid::VBLANK, want_vblank as i32)?;
+            self.vblank = want_vblank;
+        }
         v4l2::set(&self.sensor, cid::EXPOSURE, lines as i32)?;
         match self.camera.gain_code(gain) {
             Some(code) => v4l2::set(&self.sensor, cid::ANALOGUE_GAIN, code as i32),

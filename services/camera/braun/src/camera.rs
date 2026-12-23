@@ -243,6 +243,11 @@ pub struct Camera {
     pub line_us: f32,
     pub min_lines: u32,
     pub max_lines: u32,
+    /// Vertical blanking at detection, its largest value, and the longest
+    /// exposure a photo may use by raising it (slower readout, more light).
+    pub vblank_default: u32,
+    pub vblank_max: u32,
+    pub max_lines_still: u32,
     /// Exposure lines are a multiple of this.
     pub line_step: u32,
     /// How gain codes map to gain; none when nothing says, and the gain
@@ -505,6 +510,18 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         Pipeline::QcomCamss
     };
 
+    let line_us = (format.width as f32 + hblank as f32) / pixel_rate as f32 * 1e6;
+    let vblank_now = v4l2::value(&sensor, cid::VBLANK)
+        .ok()
+        .map_or(0, |value| value.max(0) as u32);
+    let vblank_max = v4l2::range(&sensor, cid::VBLANK)
+        .ok()
+        .map_or(vblank_now, |range| range.max.max(0) as u32);
+    let max_lines = exposure.max.max(1) as u32;
+    let still_cap = (150_000.0 / line_us).max(1.0) as u32;
+    let max_lines_still = max_lines
+        .saturating_add(vblank_max.saturating_sub(vblank_now))
+        .min(still_cap.max(max_lines));
     Ok(Camera {
         id: model.clone(),
         name: model.to_uppercase(),
@@ -521,9 +538,12 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         bayer,
         black: sensor_profile.black.unwrap_or(BLACK),
         clip: sensor_profile.white.unwrap_or(WHITE),
-        line_us: (format.width as f32 + hblank as f32) / pixel_rate as f32 * 1e6,
+        line_us,
         min_lines: exposure.min.max(1) as u32,
-        max_lines: exposure.max.max(1) as u32,
+        max_lines,
+        vblank_default: vblank_now,
+        vblank_max,
+        max_lines_still,
         line_step: exposure.step.max(1) as u32,
         gain,
         gain_codes,

@@ -115,6 +115,7 @@ pub mod cid {
     pub const CAMERA_SENSOR_ROTATION: u32 = 0x009a_0923;
     pub const HBLANK: u32 = 0x009e_0902;
     pub const ANALOGUE_GAIN: u32 = 0x009e_0903;
+pub const VBLANK: u32 = 0x0098_091b;
     pub const PIXEL_RATE: u32 = 0x009f_0902;
 }
 
