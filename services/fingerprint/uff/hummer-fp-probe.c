@@ -159,8 +159,9 @@ int main(int argc, char **argv)
     }
     const char *project = argc > 3 ? argv[3] : "24811";
     const char *panel = argc > 4 ? argv[4] : "BOE";
-    const char *sensor = argc > 5 ? argv[5] : "G_OPTICAL_JV0307";
+    const char *sensor = argc > 5 ? argv[5] : "G_OPTICAL_JV0301";
     const char *extra = argc > 6 ? argv[6] : "NULL";
+    const char *cali_path = argc > 7 ? argv[7] : "/tmp/fingerprint_cali.bin";
     int control = open("/dev/fingerprint_dev", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     if (control < 0) { perror("/dev/fingerprint_dev"); return 1; }
     if (ioctl(control, UFF_FP_IOC_ENABLE_POWER)) { perror("power on"); return 1; }
@@ -212,10 +213,62 @@ int main(int argc, char **argv)
     }
     uint32_t init[0x1c0 / 4] = { 2, 0x7d0 };
     int st = uff_command(root, jv, init, sizeof(init), -1);
-    printf("INIT status=%d packet_status=%u calibration_ready=%u algorithm=%.32s\n",
+    /* The compat layer returns 0x65 (101) in response word 4 on success;
+     * the TA's own result is packet[2]. */
+    printf("INIT qsee=%d ta_status=%u calibration_ready=%u algorithm=%.32s\n",
            st, init[2], init[0xdc / 4], (char *)init + 0xe0);
-    hexdump(init, 0x120);
-    ret = st ? 1 : 0;
+    hexdump(init, 0x100);
+    if (init[0xdc / 4]) goto pre;
+    {
+        int fd = open(cali_path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { perror(cali_path); goto pre; }
+        struct stat sb;
+        if (fstat(fd, &sb) || sb.st_size <= 0 || sb.st_size > 4 * 1024 * 1024) { close(fd); goto pre; }
+        size_t total = (size_t)sb.st_size, offset = 0;
+        unsigned char *data = malloc(total);
+        if (!data) { close(fd); goto pre; }
+        if (read(fd, data, total) != (ssize_t)total) { free(data); close(fd); goto pre; }
+        close(fd);
+        printf("import calibration %s size=%zu\n", cali_path, total);
+        while (offset < total) {
+            size_t count = total - offset;
+            if (count > 1024 * 1024) count = 1024 * 1024;
+            size_t bytes = count + 0x38;
+            uint32_t *p = calloc(1, bytes);
+            p[0] = 5; p[1] = 0x15;
+            p[8] = (uint32_t)total; p[9] = (uint32_t)offset; p[12] = (uint32_t)count;
+            memcpy((char *)p + 0x34, data + offset, count);
+            int ist = uff_command(root, jv, p, bytes, -1);
+            printf("calibration chunk offset=%zu count=%zu qsee=%d ta_status=%u\n", offset, count, ist, p[2]);
+            free(p);
+            offset += count;
+        }
+        free(data);
+    }
+    {
+        uint32_t init2[0x1c0 / 4] = { 2, 0x7d0 };
+        int st2 = uff_command(root, jv, init2, sizeof(init2), -1);
+        printf("REINIT qsee=%d ta_status=%u calibration_ready=%u algorithm=%.32s\n",
+               st2, init2[2], init2[0xdc / 4], (char *)init2 + 0xe0);
+    }
+pre:
+    {
+        uint32_t pre[0x80 / 4] = { 2, 0x7d5 };
+        int pst = uff_command(root, jv, pre, sizeof(pre), -1);
+        printf("PRE_ENROLL qsee=%d ta_status=%u\n", pst, pre[2]);
+        hexdump(pre, 0x80);
+    }
+    {
+        uint32_t authid[0x80 / 4] = { 2, 0x7db };
+        int ast = uff_command(root, jv, authid, sizeof(authid), -1);
+        printf("AUTH_ID qsee=%d ta_status=%u id=%u\n", ast, authid[2], authid[0x30 / 4]);
+    }
+    {
+        uint32_t en[0x98 / 4] = { 2, 0x7e2 };
+        int est = uff_command(root, jv, en, sizeof(en), -1);
+        printf("ENUMERATE qsee=%d ta_status=%u count80=%u\n", est, en[2], en[0x80 / 4]);
+    }
+    ret = init[2] ? 1 : 0;
 jv_out:
     invoke(jv, "unload uff_jv", 2, NULL, 0);
     qcomtee_object_refs_dec(jv);
