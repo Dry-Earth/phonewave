@@ -23,15 +23,17 @@ use crate::proto::{self, Reply, Request, Shared};
 const SETTLE: usize = 3;
 /// Auto exposure looks again after this many frames, once the last change
 /// has landed.
-const AE_EVERY: usize = 3;
+const AE_EVERY: usize = 2;
 /// The burst, relative to the exposure auto exposure chose: a group longer
 /// for the shadows, a shorter one, and a much shorter one for the lights.
 const BRACKET: [(f32, usize); 3] = [(2.0, 8), (0.25, 4), (1.0 / 16.0, 4)];
 /// The focus sweep: coarse over the whole travel, then fine around the
 /// best coarse position. The steps are for a travel of `TRAVEL` positions
 /// and scale with the lens's.
-const COARSE: u32 = 80;
-const FINE: u32 = 16;
+const COARSE: u32 = 120;
+const FINE: u32 = 20;
+/// Frames AE and AWB must have been unchanged before the focus sweep starts.
+const SETTLED_FRAMES: u32 = 4;
 const TRAVEL: u32 = 1023;
 /// Preview slots: one being written, one with the client, one spare.
 const SLOTS: usize = 3;
@@ -152,10 +154,7 @@ impl Sweep {
             y,
             positions: lens.travel.clone().step_by(coarse_step as usize).collect(),
             next: 0,
-            // Let auto exposure and white balance settle: measuring the
-            // first frames while they are still moving makes the sweep pick
-            // a wrong peak.
-            wait: 12,
+            wait: 0,
             scores: Vec::new(),
             fine: false,
             travel: lens.travel.clone(),
@@ -287,6 +286,7 @@ impl Session {
         }
         let tone = Tone::new();
         let mut since_exposure = 0;
+        let mut exposure_stable = 0u32;
         let mut sequence = 0u64;
         loop {
             if WANTED.load(Ordering::SeqCst) != self.id {
@@ -325,6 +325,7 @@ impl Session {
                             .expose(exposure.lines, exposure.gain)
                             .map_err(failed)?;
                         since_exposure = 0;
+                        exposure_stable = 0;
                     }
                 }
             }
@@ -381,6 +382,7 @@ impl Session {
             let sharpen = 0.65 - 0.30 * noise;
             isp::finish_bgra(bgra, pw, ph, sharpen, denoise);
             since_exposure += 1;
+            let mut ae_changed = false;
             if since_exposure >= AE_EVERY
                 && let Some(next) = isp::meter(&stats, exposure, &camera)
             {
@@ -389,9 +391,16 @@ impl Session {
                     .expose(exposure.lines, exposure.gain)
                     .map_err(failed)?;
                 since_exposure = 0;
+                ae_changed = true;
+            }
+            if ae_changed {
+                exposure_stable = 0;
+            } else {
+                exposure_stable = exposure_stable.saturating_add(1);
             }
             isp::balance(&stats, &mut rendering, &camera.colour, exposure.digital);
-            if let Some(active) = &mut sweep
+            if exposure_stable >= SETTLED_FRAMES
+                && let Some(active) = &mut sweep
                 && step_sweep(active, bgra, pw, ph, &device, &mut focus).map_err(failed)?
             {
                 sweep = None;

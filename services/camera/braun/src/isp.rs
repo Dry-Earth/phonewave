@@ -18,7 +18,7 @@ const HIGHLIGHT_SHARE: f32 = 0.04;
 const HIGHLIGHT: f32 = 0.9;
 /// Exposure changes by the square root of what the meter asks, at most
 /// this factor a step, and not at all within the dead band.
-const AE_STEP: f32 = 1.6;
+const AE_STEP: f32 = 1.8;
 const AE_DEAD_BAND: f32 = 1.08;
 /// White balance zones.
 pub const ZONES_X: usize = 16;
