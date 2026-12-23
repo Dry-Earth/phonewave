@@ -911,6 +911,7 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, digita
             } else {
                 project(colour, &mut rg, &mut bg).1
             };
+            let distance = f64::from(distance);
             let weight = 1.0 / (distance * distance + 0.0025);
             for channel in 0..3 {
                 sum[channel] += zone[channel] * weight;
