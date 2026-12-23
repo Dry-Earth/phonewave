@@ -246,25 +246,28 @@ pub struct Tone {
     lut: Vec<u8>,
 }
 
-/// The curve through (scene light, display light): scene light 1 is the
-/// sensor's clipping at the preview's exposure. Monotone cubic in log-log
-/// between the points, a straight gain below the first.
-const TONE_POINTS: [(f32, f32); 14] = [
-    (0.003, 0.0008),
-    (0.01, 0.0016),
-    (0.02, 0.0036),
-    (0.04, 0.0105),
-    (0.07, 0.031),
-    (0.1, 0.060),
-    (0.15, 0.108),
-    (0.22, 0.178),
-    (0.35, 0.27),
-    (0.55, 0.40),
-    (0.8, 0.60),
-    (1.1, 0.77),
-    (1.6, 0.89),
-    (TONE_RANGE, 1.0),
+/// The hummerMain stock DNG ToneCurve (128 points, linear light to linear
+/// display), scaled so the metered 18% scene light lands where the stock
+/// curve expects it and sensor clipping still rolls off near white.
+const DNG_TONE_Y: [f32; 128] = [
+    0.000000, 0.003710, 0.009590, 0.017120, 0.026060, 0.036030, 0.046930, 0.058690,
+    0.071290, 0.084600, 0.098350, 0.112470, 0.126810, 0.141330, 0.155960, 0.170630,
+    0.185280, 0.199900, 0.214480, 0.229100, 0.243790, 0.258520, 0.273280, 0.288050,
+    0.302850, 0.317650, 0.332420, 0.347140, 0.361670, 0.376040, 0.390250, 0.404280,
+    0.418150, 0.431770, 0.445150, 0.458310, 0.471210, 0.483870, 0.496310, 0.508510,
+    0.520480, 0.532230, 0.543770, 0.555070, 0.566180, 0.577070, 0.587750, 0.598230,
+    0.608520, 0.618600, 0.628500, 0.638200, 0.647740, 0.657080, 0.666240, 0.675230,
+    0.684050, 0.692680, 0.701150, 0.709480, 0.717610, 0.725610, 0.733460, 0.741140,
+    0.748650, 0.756050, 0.763260, 0.770340, 0.777290, 0.784100, 0.790780, 0.797290,
+    0.803710, 0.809970, 0.816110, 0.822130, 0.828000, 0.833770, 0.839400, 0.844910,
+    0.850310, 0.855600, 0.860750, 0.865820, 0.870760, 0.875600, 0.880350, 0.884970,
+    0.889470, 0.893890, 0.898210, 0.902420, 0.906560, 0.910550, 0.914490, 0.918320,
+    0.922070, 0.925710, 0.929270, 0.932760, 0.936160, 0.939470, 0.942680, 0.945800,
+    0.948860, 0.951860, 0.954760, 0.957600, 0.960340, 0.963000, 0.965630, 0.968160,
+    0.970610, 0.973020, 0.975370, 0.977620, 0.979810, 0.981930, 0.984010, 0.986030,
+    0.987960, 0.989870, 0.991690, 0.993490, 0.995170, 0.996860, 0.998450, 1.000000,
 ];
+const TONE_INPUT_SCALE: f32 = 2.0 / 3.0;
 /// Scene light shown as white.
 pub const TONE_RANGE: f32 = 4.0;
 /// 2^-13 in IEEE-754 f32 bits: below this, `srgb(tone_curve(v)) * 255 < 0.02`.
@@ -311,42 +314,14 @@ impl Tone {
     }
 }
 
-/// `TONE_POINTS` as a monotone cubic (Fritsch-Carlson) in log-log.
+/// The stock DNG ToneCurve, linearly interpolated over its 128 points.
 fn tone_curve(light: f32) -> f32 {
-    let (first_light, first_shown) = TONE_POINTS[0];
-    if light <= first_light {
-        return light * first_shown / first_light;
-    }
-    let points = TONE_POINTS.map(|(light, shown)| (light.ln(), shown.ln()));
-    let slopes: Vec<f32> = points
-        .windows(2)
-        .map(|pair| (pair[1].1 - pair[0].1) / (pair[1].0 - pair[0].0))
-        .collect();
-    let mut tangents = vec![0f32; points.len()];
-    tangents[0] = slopes[0];
-    tangents[points.len() - 1] = slopes[slopes.len() - 1];
-    for index in 1..points.len() - 1 {
-        let (before, after) = (slopes[index - 1], slopes[index]);
-        tangents[index] = if before * after <= 0.0 {
-            0.0
-        } else {
-            2.0 / (1.0 / before + 1.0 / after)
-        };
-    }
-    let x = light.ln().min(points[points.len() - 1].0);
-    let index = points
-        .windows(2)
-        .position(|pair| x <= pair[1].0)
-        .unwrap_or(points.len() - 2);
-    let ((x0, y0), (x1, y1)) = (points[index], points[index + 1]);
-    let h = x1 - x0;
-    let t = (x - x0) / h;
-    let (t2, t3) = (t * t, t * t * t);
-    let y = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
-        + (t3 - 2.0 * t2 + t) * h * tangents[index]
-        + (-2.0 * t3 + 3.0 * t2) * y1
-        + (t3 - t2) * h * tangents[index + 1];
-    y.exp()
+    let x = (light * TONE_INPUT_SCALE).clamp(0.0, 1.0) * 127.0;
+    let index = x.floor() as usize;
+    let fraction = x - index as f32;
+    let y0 = DNG_TONE_Y[index.min(127)];
+    let y1 = DNG_TONE_Y[(index + 1).min(127)];
+    y0 + (y1 - y0) * fraction
 }
 
 /// The colour look, learned with the curve: hue turned 4 degrees toward
@@ -447,6 +422,7 @@ fn finish_pixels(
                 as i16
         })
         .collect();
+    let flat_limit = 4.0 + denoise * 10.0;
     for y in 1..height - 1 {
         for x in 1..width - 1 {
             let at = y * width + x;
@@ -455,6 +431,31 @@ fn finish_pixels(
             let right = i32::from(luma[at + 1]);
             let up = i32::from(luma[at - width]);
             let down = i32::from(luma[at + width]);
+            let variation = ((left - center).abs()
+                + (right - center).abs()
+                + (up - center).abs()
+                + (down - center).abs()) as f32
+                / 4.0;
+            let pixel = at * channels;
+            if variation <= flat_limit {
+                // Flat area: blend each colour channel with its 3x3 mean,
+                // taking out both luminance and chroma noise.
+                for channel in [red, 1, blue] {
+                    let mut sum = 0i32;
+                    for dy in [0usize, 1, 2] {
+                        for dx in [0usize, 1, 2] {
+                            let neighbor =
+                                ((y + dy - 1) * width + (x + dx - 1)) * channels + channel;
+                            sum += i32::from(pixels[neighbor]);
+                        }
+                    }
+                    let old = f32::from(pixels[pixel + channel]);
+                    let average = sum as f32 / 9.0;
+                    let value = (old + (average - old) * denoise).round();
+                    pixels[pixel + channel] = value.clamp(0.0, 255.0) as u8;
+                }
+                continue;
+            }
             let sum = left
                 + right
                 + up
@@ -465,27 +466,15 @@ fn finish_pixels(
                 + i32::from(luma[at + width + 1])
                 + center;
             let average = sum as f32 / 9.0;
-            let variation = ((left - center).abs()
-                + (right - center).abs()
-                + (up - center).abs()
-                + (down - center).abs()) as f32
-                / 4.0;
             let base = center as f32;
-            let target = if variation <= 6.0 {
-                base + (average - base) * denoise
-            } else {
-                let detail = base - average;
-                if detail.abs() > 1.5 {
-                    base + detail * sharpen
-                } else {
-                    base
-                }
-            };
-            let delta = (target - base).round() as i32;
+            let detail = base - average;
+            if detail.abs() <= 1.5 {
+                continue;
+            }
+            let delta = (detail * sharpen).round() as i32;
             if delta == 0 {
                 continue;
             }
-            let pixel = at * channels;
             for channel in [red, 1, blue] {
                 let value = (i32::from(pixels[pixel + channel]) + delta).clamp(0, 255);
                 pixels[pixel + channel] = value as u8;
@@ -904,10 +893,27 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, digita
         }
     }
     if sum[1] <= 0.0 {
-        // No grey zone: the whole frame's grey world.
-        for zone in &stats.zones {
+        // No zone inside the locus band (for example a frame filled with
+        // saturated objects): weight each zone by how near it lies to the
+        // illuminant locus, so coloured objects do not drag the grey world
+        // off to their own colour.
+        for (zone, &count) in stats.zones.iter().zip(&stats.counts) {
+            if count == 0 {
+                continue;
+            }
+            let g = zone[1] / count as f64;
+            if (g as f32) < ZONE_FLOOR {
+                continue;
+            }
+            let (mut rg, mut bg) = ((zone[0] / zone[1]) as f32, (zone[2] / zone[1]) as f32);
+            let distance = if colour.locus.is_empty() {
+                0.0
+            } else {
+                project(colour, &mut rg, &mut bg).1
+            };
+            let weight = 1.0 / (distance * distance + 0.0025);
             for channel in 0..3 {
-                sum[channel] += zone[channel];
+                sum[channel] += zone[channel] * weight;
             }
         }
         if sum[1] <= 0.0 {

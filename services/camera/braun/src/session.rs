@@ -372,12 +372,11 @@ impl Session {
                 let preview = cpu_preview.insert(preview);
                 (preview.bgra.as_mut_slice(), w, h, stats)
             };
-            let denoise = if exposure.gain > 4.0 || exposure.digital > 1.5 {
-                0.65
-            } else {
-                0.45
-            };
-            isp::finish_bgra(bgra, pw, ph, 0.55, denoise);
+            let sensitivity = (exposure.gain * exposure.digital).max(1.0);
+            let noise = (sensitivity.log2() / 7.0).clamp(0.0, 1.0);
+            let denoise = 0.35 + 0.45 * noise;
+            let sharpen = 0.65 - 0.30 * noise;
+            isp::finish_bgra(bgra, pw, ph, sharpen, denoise);
             since_exposure += 1;
             if since_exposure >= AE_EVERY
                 && let Some(next) = isp::meter(&stats, exposure, &camera)
@@ -442,6 +441,7 @@ impl Session {
         let socket = self.socket.clone();
         let rendering = *rendering;
         let base = exposure.on_sensor(&camera);
+        let sensitivity = (exposure.gain * exposure.digital).max(1.0);
         let zoom = self.zoom;
         std::thread::spawn(move || {
             let reply = match photo::develop(
@@ -450,6 +450,7 @@ impl Session {
                 stride,
                 base,
                 exposure.digital,
+                sensitivity,
                 zoom,
                 size,
                 &rendering,
