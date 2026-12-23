@@ -1996,22 +1996,36 @@ async fn send_parts(
 }
 
 impl Life {
-    /// Looks for the modem's GNSS engine. With nobody wanting location it
-    /// makes sure the engine is locked, as it would be after a stop.
-    async fn find_gnss(&mut self, d: &Daemon<'_>) {
-        let addr = match qrtr::find(service::LOC).await {
-            Ok(Some(s)) => s.addr,
-            Ok(None) => {
-                log("location: the modem has no GNSS engine");
-                d.bus
-                    .update_location(|p| *p = LocationProps::with_state("unavailable"));
-                return;
+    /// Looks up the engine's QMI service, waiting briefly for it to register
+    /// (it can come up a few seconds after dmail reaches the modem, seen on
+    /// hummer), and records it. Returns its address once known.
+    async fn lookup_gnss(&mut self, d: &Daemon<'_>) -> Option<Addr> {
+        if let Some(g) = &self.gnss {
+            return Some(g.addr);
+        }
+        let mut found = None;
+        for attempt in 0..24 {
+            match qrtr::find(service::LOC).await {
+                Ok(Some(s)) => {
+                    found = Some(s.addr);
+                    break;
+                }
+                Ok(None) if attempt < 23 => {
+                    Timer::after(Duration::from_millis(500)).await;
+                }
+                Ok(None) => {
+                    log("location: the modem has no GNSS engine");
+                    d.bus
+                        .update_location(|p| *p = LocationProps::with_state("unavailable"));
+                    return None;
+                }
+                Err(e) => {
+                    log(format!("location: QRTR lookup: {e}"));
+                    return None;
+                }
             }
-            Err(e) => {
-                log(format!("location: QRTR lookup: {e}"));
-                return;
-            }
-        };
+        }
+        let addr = found?;
         self.gnss = Some(Gnss {
             addr,
             session: None,
@@ -2023,6 +2037,15 @@ impl Life {
         });
         d.bus
             .update_location(|p| *p = LocationProps::with_state("off"));
+        Some(addr)
+    }
+
+    /// Looks for the modem's GNSS engine. With nobody wanting location it
+    /// makes sure the engine is locked, as it would be after a stop.
+    async fn find_gnss(&mut self, d: &Daemon<'_>) {
+        let Some(addr) = self.lookup_gnss(d).await else {
+            return;
+        };
         if d.location.is_empty() {
             lock_gnss(addr, true).await;
         } else if let Err(e) = self.update_gnss(d).await {
@@ -2033,6 +2056,11 @@ impl Life {
     /// Runs the GNSS session while anyone wants location, and only then.
     async fn update_gnss(&mut self, d: &Daemon<'_>) -> Result<(), Error> {
         let wanted = !d.location.is_empty();
+        // The engine can register after dmail opens the modem; the boot
+        // lookup may have found nothing, so look again when it is wanted.
+        if wanted && self.gnss.is_none() {
+            self.lookup_gnss(d).await;
+        }
         let Some(g) = &mut self.gnss else {
             if wanted {
                 return Err(Error::NotSupported("the modem has no GNSS engine".into()));
