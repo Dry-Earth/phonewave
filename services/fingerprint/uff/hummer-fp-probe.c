@@ -351,6 +351,45 @@ pre:
         int est = uff_command(root, jv, en, sizeof(en), -1);
         printf("ENUMERATE qsee=%d ta_status=%u count80=%u\n", est, en[2], en[0x80 / 4]);
     }
+    {
+        uint32_t pre2[0x80 / 4] = { 2, 0x7d5 };
+        int pst2 = uff_command(root, jv, pre2, sizeof(pre2), -1);
+        uint64_t challenge = 0, native_user = 941002;
+        memcpy(&challenge, (char *)pre2 + 0x78, 8);
+        printf("PRE2 qsee=%d ta_status=%u challenge=0x%016llx\n", pst2, pre2[2], (unsigned long long)challenge);
+        uint32_t start[0xc8 / 4] = { 2, 0x7d6 };
+        start[0x30 / 4] = 941002; start[0x7c / 4] = 120;
+        memcpy((char *)start + 0x36, &challenge, 8);
+        memcpy((char *)start + 0x3e, &native_user, 8);
+        int sst = uff_command(root, jv, start, sizeof(start), -1);
+        printf("ENROLL qsee=%d ta_status=%u\n", sst, start[2]);
+        hexdump(start, 0x80);
+        uint32_t down[0x90 / 4] = { 2, 0x7d7 };
+        down[0x44 / 4] = 1000;
+        int dst = uff_command(root, jv, down, sizeof(down), -1);
+        printf("ENROLL_DOWN qsee=%d ta_status=%u\n", dst, down[2]);
+        uint32_t capture[0xb8 / 4] = { 2, 0x7d4 };
+        capture[0x34 / 4] = 2; capture[0x38 / 4] = 1;
+        time_t now = time(NULL); struct tm tm;
+        localtime_r(&now, &tm);
+        capture[0x4c / 4] = (tm.tm_year << 16) | (tm.tm_mon << 8) | tm.tm_mday;
+        int cst = uff_command(root, jv, capture, sizeof(capture), -1);
+        printf("CAPTURE qsee=%d ta_status=%u kind6c=%u\n", cst, capture[2], capture[0x6c / 4]);
+        uint32_t feature[0xa0 / 4] = { 2, 0x7d3 };
+        feature[0x34 / 4] = 2;
+        int fst = uff_command(root, jv, feature, sizeof(feature), -1);
+        printf("GET_FEATURE qsee=%d ta_status=%u kind58=%u\n", fst, feature[2], feature[0x58 / 4]);
+        uint32_t image[0xb0 / 4] = { 2, 0x7d8 };
+        int ist = uff_command(root, jv, image, sizeof(image), -1);
+        printf("ENROLL_IMAGE qsee=%d ta_status=%u st54=%u remaining8c=%u id84=%u\n",
+               ist, image[2], image[0x54 / 4], image[0x8c / 4], image[0x84 / 4]);
+        uint32_t cancel[0x30 / 4] = { 2, 0x7e3 };
+        int xst = uff_command(root, jv, cancel, sizeof(cancel), -1);
+        printf("CANCEL qsee=%d ta_status=%u\n", xst, cancel[2]);
+        uint32_t post[0x78 / 4] = { 2, 0x7da };
+        int postst = uff_command(root, jv, post, sizeof(post), -1);
+        printf("POST_ENROLL qsee=%d ta_status=%u\n", postst, post[2]);
+    }
     ret = init[2] ? 1 : 0;
 jv_out:
     invoke(jv, "unload uff_jv", 2, NULL, 0);
