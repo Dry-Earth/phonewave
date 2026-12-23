@@ -173,6 +173,10 @@ static int uff_operate(struct qcomtee_object *root,struct qcomtee_object *app,vo
                 code=0;
                 if (!r->total) r->total=remaining+1;
             }
+            /* Stock JIIOV HAL sends 0x836 after every ENROLL_IMAGE. */
+            int s836=uff_simple(root,app,2102,0x30);
+            fprintf(stderr,"JV 0x836 after image=%d\n",s836);
+            if (s836) goto cleanup;
         } else if (!acquired) {
             uint32_t compare[0xf0/4]={2,2014};
             if (uff_command(root,app,compare,sizeof(compare))) goto cleanup;
