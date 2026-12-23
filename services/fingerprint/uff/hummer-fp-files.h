@@ -131,6 +131,59 @@ static int hfs_dispatch(void *memory)
         }
         break;
     }
+    case TZ_FS_MSG_CMD_FILE_LSTAT: {
+        const tz_file_lstat_req_t *r = (void *)request;
+        tz_file_lstat_rsp_t *out = memory;
+        result_offset = offsetof(tz_file_lstat_rsp_t, ret);
+        hlog("FS lstat", r->path, sizeof(r->path));
+        char host[256]; struct stat st;
+        if (!hmap(r->path, host, sizeof(host))) {
+            ret = lstat(host, &st);
+            if (!ret) {
+                out->buf.st_mode = st.st_mode; out->buf.st_nlink = st.st_nlink;
+                out->buf.st_size = st.st_size; out->buf.st_blksize = st.st_blksize;
+                out->buf.st_blocks = st.st_blocks;
+            }
+        }
+        break;
+    }
+    case TZ_FS_MSG_CMD_FILE_RENAME: {
+        const tz_file_rename_req_t *r = (void *)request;
+        hlog("FS rename-from", r->oldfilename, sizeof(r->oldfilename));
+        hlog("FS rename-to", r->newfilename, sizeof(r->newfilename));
+        char from[256], to[256];
+        if (!hmap(r->oldfilename, from, sizeof(from)) && !hmap(r->newfilename, to, sizeof(to)))
+            ret = rename(from, to);
+        break;
+    }
+    case TZ_FS_MSG_CMD_FILE_UNLINK:
+    case TZ_FS_MSG_CMD_FILE_UNLINKAT:
+    case TZ_FS_MSG_CMD_FILE_REMOVE: {
+        const char *pathname;
+        if (command == TZ_FS_MSG_CMD_FILE_UNLINKAT) pathname = ((const tz_file_unlinkat_req_t *)request)->pathname;
+        else if (command == TZ_FS_MSG_CMD_FILE_REMOVE) pathname = ((const tz_file_remove_req_t *)request)->pathname;
+        else pathname = ((const tz_file_unlink_req_t *)request)->pathname;
+        hlog("FS unlink", pathname, 256);
+        char host[256];
+        if (!hmap(pathname, host, sizeof(host))) ret = unlink(host);
+        break;
+    }
+    case TZ_FS_MSG_CMD_FILE_MKDIR: {
+        const tz_file_mkdir_req_t *r = (void *)request;
+        hlog("FS mkdir", r->pathname, sizeof(r->pathname));
+        char host[256];
+        if (!hmap(r->pathname, host, sizeof(host))) ret = mkdir(host, 0700);
+        break;
+    }
+    case TZ_FS_MSG_CMD_FILE_LSEEK: {
+        const tz_file_lseek_req_t *r = (void *)request;
+        tz_file_lseek_rsp_t *out = memory;
+        result_offset = offsetof(tz_file_lseek_rsp_t, ret);
+        int fd = hfd(r->fildes);
+        if (fd >= 0) ret = lseek(fd, r->offset, r->whence);
+        break;
+    }
+    case TZ_FS_MSG_CMD_FILE_SYNC: ret = 0; break;
     case TZ_FS_MSG_CMD_FILE_GET_ERRNO:
         ret = hfs.last_errno; break;
     default:
@@ -145,20 +198,11 @@ static int hfs_dispatch(void *memory)
 
 static int hg_dispatch(void *memory)
 {
-    tz_gpfile_read_req_t req;
-    memcpy(&req, memory, sizeof(req));
-    printf("HUMMER GP cmd=0x%x offset=%d count=%u ", req.cmd_id, req.offset, req.count);
-    hlog("GP path", req.pathname, sizeof(req.pathname));
-    memset(memory, 0, GPFILE_SERVICE_BUF_LEN);
-    tz_gpfile_read_rsp_t *out = memory;
-    out->cmd_id = req.cmd_id;
-    if (req.cmd_id == TZ_GPFS_MSG_CMD_GPFS_VERSION) {
-        tz_gpfile_version_rsp_t *v = memory; v->version = 2; v->err = 0; return 0;
-    }
-    if (req.cmd_id == 1) {
+    uint32_t cmdid; memcpy(&cmdid, memory, 4);
+    if (cmdid == 1 || cmdid == TZ_GPFS_MSG_CMD_DATA_FILE_WRITE || cmdid == TZ_GPFS_MSG_CMD_PERSIST_FILE_WRITE) {
         const tz_gpfile_write_req_t *w = memory;
         hlog("GP write", w->pathname, sizeof(w->pathname));
-        printf("HUMMER GP write offset=%d count=%u backup=%u\n", w->offset, w->count, w->backup);
+        printf("HUMMER GP write cmd=0x%x offset=%d count=%u backup=%u\n", cmdid, w->offset, w->count, w->backup);
         char host[256]; uint32_t written = 0; int error = 0;
         if (hmap(w->pathname, host, sizeof(host)) || hmkdirs(host)) error = errno ? errno : EACCES;
         else {
@@ -177,12 +221,24 @@ static int hg_dispatch(void *memory)
             }
         }
         memset(memory, 0, GPFILE_SERVICE_BUF_LEN);
-        memcpy(memory, &req.cmd_id, 4); memcpy((char *)memory + 4, &error, 4);
+        memcpy(memory, &cmdid, 4); memcpy((char *)memory + 4, &error, 4);
         memcpy((char *)memory + 8, &written, 4);
         printf("HUMMER GP write -> written=%u err=%d\n", written, error);
         return 0;
     }
-    if (req.cmd_id == 2 || req.cmd_id == 3) {
+    tz_gpfile_read_req_t req;
+    memcpy(&req, memory, sizeof(req));
+    printf("HUMMER GP cmd=0x%x offset=%d count=%u ", req.cmd_id, req.offset, req.count);
+    hlog("GP path", req.pathname, sizeof(req.pathname));
+    memset(memory, 0, GPFILE_SERVICE_BUF_LEN);
+    tz_gpfile_read_rsp_t *out = memory;
+    out->cmd_id = req.cmd_id;
+    if (req.cmd_id == TZ_GPFS_MSG_CMD_GPFS_VERSION) {
+        tz_gpfile_version_rsp_t *v = memory; v->version = 2; v->err = 0; return 0;
+    }
+    if (req.cmd_id == 2 || req.cmd_id == 3 ||
+        req.cmd_id == TZ_GPFS_MSG_CMD_DATA_FILE_REMOVE || req.cmd_id == TZ_GPFS_MSG_CMD_DATA_FILE_RENAME ||
+        req.cmd_id == TZ_GPFS_MSG_CMD_PERSIST_FILE_REMOVE || req.cmd_id == TZ_GPFS_MSG_CMD_PERSIST_FILE_RENAME) {
         out->err = EROFS; return 0;
     }
     if (req.cmd_id == 0 || req.cmd_id == TZ_GPFS_MSG_CMD_PERSIST_FILE_READ ||
