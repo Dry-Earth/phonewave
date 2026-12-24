@@ -76,6 +76,35 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
     unsigned char *resp = calloc(1, 4096), *req = calloc(1, 4096);
     size_t out = 0;
     uint32_t getreq[2] = { 0x205, 2 };
+
+    /* Sequence from the Galaxy Tab S9 secure-owner broker, sent before the
+     * auth-token-key query to put keymaster64 into its configured state. */
+    for (int step = 0; step < 5; step++) {
+        uint32_t *q = (uint32_t *)req;
+        size_t qlen = 0;
+        memset(req, 0, 4096);
+        if (step == 0) { q[0] = 0x200; qlen = 4; }
+        else if (step == 1) {
+            q[0] = 0x207; q[1] = 4; q[2] = 5; q[3] = 4; q[4] = 5; qlen = 24;
+        } else if (step == 2) { q[0] = 0x215; qlen = 12; }
+        else if (step == 3) {
+            q[0] = 0x3121; memcpy(req + 4, "\xa1\x0b\x18\xc8", 4); qlen = 8;
+        } else {
+            static const unsigned char params[] = {
+                0xa4, 0x16, 0x03,
+                0x1a, 0x30, 0x00, 0x02, 0xc1, 0x00,
+                0x1a, 0x30, 0x00, 0x02, 0xc2, 0x00,
+                0x1a, 0x30, 0x00, 0x02, 0xce, 0x00
+            };
+            q[0] = 0x2116; memcpy(req + 4, params, sizeof(params));
+            qlen = 4 + sizeof(params);
+        }
+        memset(resp, 0, 4096); out = 0;
+        sret = km_send(km, req, qlen, resp, 4096, &out);
+        int32_t is = (!sret && out >= 12) ? le32(resp) : -1;
+        fprintf(stderr, "KEYMASTER init 0x%x: transport=%d out=%zu status=%d\n",
+                q[0], sret, out, is);
+    }
     int sret = km_send(km, getreq, 8, resp, 4096, &out);
     int32_t st = (!sret && out >= 12) ? le32(resp) : -1;
     int32_t off = (!sret && out >= 12) ? le32(resp + 4) : 0;
