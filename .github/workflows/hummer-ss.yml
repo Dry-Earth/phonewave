@@ -57,7 +57,7 @@ jobs:
           done
           inc="-I$include -Iquic-teec/libqcomtee/include -Iquic-teec/libqcomtee/src -Iqcbor/inc -Ipw/services/fingerprint/goodix -Ipw/services/fingerprint/jiiov -Iminkipc/listeners/libfsservice/fs -Iminkipc/listeners/libfsservice/gpfs -Iminkipc/listeners/libfsservice/cmn"
           aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -O2 -g -static -pthread \
-            $inc pw/services/fingerprint/goodix/secure-storage-service.c pw/services/fingerprint/goodix/secure-storage.c \
+            $inc pw/services/fingerprint/goodix/secure-storage-service.c pw/services/fingerprint/goodix/secure-storage.c pw/services/fingerprint/jiiov/anc-protocol.c \
             $objs -lm -o "$out/goodix-secure-storage"
           file "$out/goodix-secure-storage"
           sha256sum "$out/goodix-secure-storage"
