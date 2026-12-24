@@ -1,0 +1,10 @@
+[Unit]
+Description=Install hummer's fingerprint worker from the boot tail
+ConditionPathExists=/usr/lib/modules/%v/libexec/uff-jv-worker
+DefaultDependencies=no
+After=local-fs.target
+Before=goodix-secure-storage.service fprintd.service phonewave-fingerprint-calibration.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/install -Dm755 /usr/lib/modules/%v/libexec/uff-jv-worker /usr/lib/phonewave-fingerprint/uff-jv-worker

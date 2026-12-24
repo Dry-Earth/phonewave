@@ -40,6 +40,24 @@ and the `oneplus,hummer-aa590` panel driver).
   the WCN7860 Wi-Fi firmware (ath12k), mapped from the stock vendor
   `firmware_mnt/image/peach/` (identical to the Pad 3's, same firmware
   release `WLAN.GNG.1.0-03342-...-1.81206.153`).
+- `libexec/uff-jv-worker`: the native JIIOV worker for the stock C.15
+  `uff_jv` TA (plain UFF framing, GPFS listener split with
+  goodix-secure-storage, template mapping to `/var/lib/phonewave-fingerprint/secure-cache`).
+  `hummer-fingerprint-overrides.service` installs it to
+  `/usr/lib/phonewave-fingerprint/uff-jv-worker` before fprintd starts, so a
+  `fingerprint-phonewave` package update cannot leave an old or missing worker.
+- `libexec/goodix-secure-storage`: upstream goodix-secure-storage with
+  `.github/workflows/hummer-legacy-gp.py` applied, serving the C.15 TA's
+  legacy JIIOV `/mnt/vendor/persist/data/...` GPFS paths while keeping the
+  upstream `/denial-fingerprint/uff/...` template handling. The
+  `goodix-secure-storage.service` drop-in starts this copy from the tail
+  directly.
+- `denial/fingerprint.json`: hummer's sensor geometry and `panel_fd`
+  illumination backend. The panel driver implements the stock local-HBM
+  command, so no software `dim_layer` is needed.
+- `systemd/system/fprintd.service.d/60-hummer-persist.conf`: lets the JIIOV
+  file-service listener write calibration state back under
+  `/run/persist/data` inside fprintd's sandbox.
 
 ## Wi-Fi
 
