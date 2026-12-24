@@ -544,55 +544,78 @@ static int jv_set_hmac_key(struct qcomtee_object *root, struct qcomtee_object *a
     int sret = -1;
     if (!resp || !req) goto done;
     uint32_t getreq[2] = { 0x205, 2 };
+    /* OneKeyMint/keymaster64 init sequence before the auth-token-key query. */
+    for (int step = 0; step < 5; step++) {
+        uint32_t *q = (uint32_t *)req;
+        size_t qlen = 0;
+        memset(req, 0, 4096);
+        if (step == 0) { q[0] = 0x200; qlen = 4; }
+        else if (step == 1) { q[0] = 0x207; q[1] = 4; q[2] = 5; q[3] = 4; q[4] = 5; qlen = 24; }
+        else if (step == 2) { q[0] = 0x215; qlen = 12; }
+        else if (step == 3) { q[0] = 0x3121; memcpy(req + 4, "\xa1\x0b\x18\xc8", 4); qlen = 8; }
+        else {
+            static const unsigned char params[] = {
+                0xa4, 0x16, 0x03,
+                0x1a, 0x30, 0x00, 0x02, 0xc1, 0x00,
+                0x1a, 0x30, 0x00, 0x02, 0xc2, 0x00,
+                0x1a, 0x30, 0x00, 0x02, 0xce, 0x00
+            };
+            q[0] = 0x2116; memcpy(req + 4, params, sizeof(params)); qlen = 4 + sizeof(params);
+        }
+        memset(resp, 0, 4096); out = 0;
+        sret = jv_km64_send(km, req, qlen, resp, 4096, &out);
+        int32_t is = (!sret && out >= 12) ? jv_le32(resp) : -1;
+        fprintf(stderr, "keymaster64 init 0x%x ret=%d status=%d\n", q[0], sret, is);
+    }
     sret = jv_km64_send(km, getreq, 8, resp, 4096, &out);
     km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
     if (!sret) { off = jv_le32(resp + 4); len = jv_le32(resp + 8); }
     fprintf(stderr, "keymaster64 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n", sret, out, km_status, off, len);
     if (!sret && km_status != 0) {
-        static const uint32_t args[] = { 0, 1, 3, 4, 5 };
-        for (size_t a = 0; a < sizeof(args) / sizeof(args[0]); a++) {
-            uint32_t reqa[2] = { 0x205, args[a] };
-            memset(resp, 0, 4096); out = 0;
-            sret = jv_km64_send(km, reqa, 8, resp, 4096, &out);
-            km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
-            off = (!sret && out >= 12) ? jv_le32(resp + 4) : 0;
-            len = (!sret && out >= 12) ? jv_le32(resp + 8) : 0;
-            fprintf(stderr, "keymaster64 0x205/%u ret=%d out=%zu status=%d off=%d len=%d\n",
-                    args[a], sret, out, km_status, off, len);
-            if (!sret && km_status == 0 && len > 0) break;
-        }
-    }
-    if (!sret && km_status == -10020) {
         uint32_t *g = (uint32_t *)req;
-        g[0] = 0x220e; g[1] = 4;
+        memset(req, 0, 4096); g[0] = 0x220e; g[1] = 4;
+        memset(resp, 0, 4096); out = 0;
         sret = jv_km64_send(km, req, 8, resp, 4096, &out);
         int32_t gs = (!sret && out >= 8) ? jv_le32(resp) : -1;
-        uint32_t seed_len = (gs == 0) ? (uint32_t)jv_le32(resp + 4) : 0;
-        fprintf(stderr, "keymaster64 0x220e ret=%d out=%zu status=%d seed=%u\n", sret, out, gs, seed_len);
-        if (!sret && gs == 0 && seed_len < 400 && 8 + seed_len + 32 <= out) {
-            unsigned char ta[512];
-            memcpy(ta, resp + 8, seed_len + 32);
-            static const struct { int ta_second; uint32_t dummy_seed; } variants[] = {
-                { 0, 32 }, { 1, 32 }, { 0, 0 }, { 1, 0 },
-            };
-            for (size_t v = 0; v < sizeof(variants) / sizeof(variants[0]); v++) {
-                memset(req, 0, 4096);
-                size_t p = 0; uint32_t hdr[4] = { 0x220f, 4, 2, 0 };
-                memcpy(req, hdr, 12); p = 12;
-                for (int slot = 0; slot < 2; slot++) {
-                    int is_ta = slot == (variants[v].ta_second ? 1 : 0);
-                    uint32_t slen = is_ta ? seed_len : variants[v].dummy_seed;
-                    memcpy(req + p, &slen, 4); p += 4;
-                    if (is_ta) { memcpy(req + p, ta, seed_len + 32); p += seed_len + 32; }
-                    else { memset(req + p, 0, variants[v].dummy_seed + 32); p += variants[v].dummy_seed + 32; }
+        uint32_t glen = (gs == 0) ? (uint32_t)jv_le32(resp + 4) : 0;
+        fprintf(stderr, "keymaster64 0x220e ret=%d out=%zu status=%d len=%u\n", sret, out, gs, glen);
+        unsigned char seed[32] = {0}, nonce[32] = {0};
+        int have_params = 0;
+        if (!sret && gs == 0 && glen == 73 && 8 + glen <= out) {
+            const unsigned char *d = resp + 8;
+            if (d[0] == 0xa2 && d[1] == 0x18 && d[2] == 0x29 && d[3] == 0x58 && d[4] == 0x20 &&
+                d[37] == 0x18 && d[38] == 0x2a && d[39] == 0x58 && d[40] == 0x20) {
+                memcpy(seed, d + 5, 32);
+                memcpy(nonce, d + 41, 32);
+                have_params = 1;
+            }
+        }
+        if (have_params) {
+            for (int variant = 0; variant < 2; variant++) {
+                unsigned char raw[0x48];
+                size_t raw_len = variant == 0 ? 0x48 : 0x40;
+                memset(raw, 0, sizeof(raw));
+                memcpy(raw, seed, 32);
+                memcpy(raw + 32, nonce, 32);
+                if (variant == 0) {
+                    uint64_t seed_len = 32;
+                    memcpy(raw + 64, &seed_len, 8);
                 }
+                memset(req, 0, 4096);
+                g = (uint32_t *)req;
+                g[0] = 0x220f;
+                unsigned char *cbor = req + 4;
+                size_t c = 0;
+                cbor[c++] = 0xa1; cbor[c++] = 0x18; cbor[c++] = 0x2b;
+                cbor[c++] = 0x58; cbor[c++] = (unsigned char)raw_len;
+                memcpy(cbor + c, raw, raw_len); c += raw_len;
                 memset(resp, 0, 4096); out = 0;
-                sret = jv_km64_send(km, req, p, resp, 4096, &out);
+                sret = jv_km64_send(km, req, 4 + c, resp, 4096, &out);
                 int32_t cs = (!sret && out >= 8) ? jv_le32(resp) : -1;
                 uint32_t clen = (cs == 0) ? (uint32_t)jv_le32(resp + 4) : 0;
-                fprintf(stderr, "keymaster64 0x220f v%zu ta_second=%d dummy=%u ret=%d out=%zu status=%d len=%u\n",
-                        v, variants[v].ta_second, variants[v].dummy_seed, sret, out, cs, clen);
-                if (!sret && cs == 0 && clen) {
+                fprintf(stderr, "keymaster64 0x220f cbor %s ret=%d out=%zu status=%d len=%u\n",
+                        variant == 0 ? "0x48" : "0x40", sret, out, cs, clen);
+                if (!sret && cs == 0) {
                     memset(resp, 0, 4096); out = 0;
                     sret = jv_km64_send(km, getreq, 8, resp, 4096, &out);
                     km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
@@ -600,10 +623,10 @@ static int jv_set_hmac_key(struct qcomtee_object *root, struct qcomtee_object *a
                     len = (!sret && out >= 12) ? jv_le32(resp + 8) : 0;
                     fprintf(stderr, "keymaster64 retry 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n",
                             sret, out, km_status, off, len);
-                    break;
+                    if (!sret && km_status == 0 && len > 0) break;
                 }
             }
-            explicit_bzero(ta, sizeof(ta));
+            explicit_bzero(seed, sizeof(seed)); explicit_bzero(nonce, sizeof(nonce));
         }
     }
 done:

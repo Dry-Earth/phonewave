@@ -49,8 +49,14 @@ jobs:
             -I"$include" -Iquic-teec/libqcomtee/include -Iservices/fingerprint/goodix \
             -Iminkipc/listeners/libfsservice/fs -Iminkipc/listeners/libfsservice/gpfs -Iminkipc/listeners/libfsservice/cmn \
             services/fingerprint/uff/hummer-sb-probe.c services/fingerprint/goodix/keymaster-shared-secret.c $objs -lm -o "$out/hummer-sb-probe"
-          file "$out/hummer-sb-probe"
+          aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -O2 -static -pthread \
+            -I"$include" -Iquic-teec/libqcomtee/include \
+            -Iminkipc/listeners/libfsservice/fs -Iminkipc/listeners/libfsservice/gpfs -Iminkipc/listeners/libfsservice/cmn \
+            services/fingerprint/uff/uff-jv-worker.c $objs -lm -o "$out/uff-jv-worker"
+          file "$out/hummer-sb-probe" "$out/uff-jv-worker"
       - uses: actions/upload-artifact@v4
         with:
           name: hummer-sb-probe
-          path: out/hummer-sb-probe
+          path: |
+            out/hummer-sb-probe
+            out/uff-jv-worker
