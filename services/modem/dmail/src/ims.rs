@@ -53,6 +53,8 @@ const WDS_SET_IP_FAMILY: u16 = 0x4d;
 const QOS: u32 = 0x04;
 const QOS_BIND_MUX: u16 = 0x2b;
 const QOS_BIND_SUBSCRIPTION: u16 = 0x2d;
+const IMSA_GET_REGISTRATION_STATUS: u16 = 0x20;
+const IMSA_GET_SERVICES_STATUS: u16 = 0x21;
 const IMSA_REGISTER_INDICATIONS: u16 = 0x22;
 const IMSA_REGISTRATION_CHANGED: u16 = 0x23;
 const IMSA_BIND: u16 = 0x33;
@@ -106,13 +108,14 @@ impl Registration {
 /// data port's netdev, already open and framed.
 pub async fn run(
     config: ImsConfig,
+    slot: u8,
     parent: String,
     endpoint: Endpoint,
     report: impl Fn(Registration),
 ) {
     loop {
         report(Registration::Registering);
-        let result = match Ims::open(&config, &parent, endpoint).await {
+        let result = match Ims::open(&config, slot, &parent, endpoint).await {
             Ok(mut ims) => ims.serve(&report).await,
             Err(e) => Err(e),
         };
@@ -157,6 +160,31 @@ fn activation_apn(msg: &Message) -> Option<&str> {
     std::str::from_utf8(v.get(1..1 + usize::from(*v.first()?))?).ok()
 }
 
+fn ims_registration(msg: &Message) -> Option<u32> {
+    if msg.id != IMSA_REGISTRATION_CHANGED {
+        return None;
+    }
+    u32_tlv(msg, 0x11)
+}
+
+fn ims_registration_answer(msg: &Message) -> Option<u32> {
+    if msg.id != IMSA_GET_REGISTRATION_STATUS {
+        return None;
+    }
+    u32_tlv(msg, 0x12)
+}
+
+fn u32_tlv(msg: &Message, tlv: u8) -> Option<u32> {
+    match *msg.tlv(tlv)? {
+        [a, b, c, d] => Some(u32::from_le_bytes([a, b, c, d])),
+        _ => None,
+    }
+}
+
+fn ims_registered(status: u32) -> bool {
+    matches!(status, 2 | 3)
+}
+
 fn words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
@@ -198,7 +226,12 @@ fn answer(request: &Message, result: [u8; 4]) -> Message {
 /// The bearer's state for the modem: up with `address`, or down. The address
 /// goes as text after its family, 0 for IPv4 and 1 for IPv6, as Android
 /// numbers them.
-fn bearer_indication(txn: u16, token: &[u8], address: Option<IpAddr>) -> Message {
+fn bearer_indication(
+    txn: u16,
+    token: &[u8],
+    instance: u32,
+    address: Option<IpAddr>,
+) -> Message {
     let mut ind = Message::request(DCM_ACTIVATE)
         .with(0x02, if address.is_some() { DCM_OK } else { DCM_DOWN })
         .with(0x01, [DCM_BEARER])
@@ -211,7 +244,7 @@ fn bearer_indication(txn: u16, token: &[u8], address: Option<IpAddr>) -> Message
         value.extend_from_slice(text.as_bytes());
         ind = ind.with(0x11, value);
     }
-    ind = ind.with(0x12, 1u32.to_le_bytes());
+    ind = ind.with(0x12, instance.to_le_bytes());
     ind.kind = Kind::Indication;
     ind.txn = txn;
     ind
@@ -307,6 +340,7 @@ struct Bearer {
     wds: Client,
     handle: u32,
     token: Vec<u8>,
+    instance: u32,
 }
 
 /// When VoLTE is preferred: while IMS is registered, and while an attempt to
@@ -382,6 +416,7 @@ impl Attempt {
 /// One run: everything step 1 to 3 set up, and the bearer while it runs.
 struct Ims<'a> {
     config: &'a ImsConfig,
+    slot: u8,
     endpoint: Endpoint,
     imsa: Client,
     nas: Client,
@@ -408,7 +443,12 @@ enum Turn {
 }
 
 impl<'a> Ims<'a> {
-    async fn open(config: &'a ImsConfig, parent: &str, endpoint: Endpoint) -> Result<Self, String> {
+    async fn open(
+        config: &'a ImsConfig,
+        slot: u8,
+        parent: &str,
+        endpoint: Endpoint,
+    ) -> Result<Self, String> {
         let qmi = |what: &'static str| move |e: Error| format!("{what}: {e}");
         let net = |e: io::Error| format!("{LINK}: {e}");
 
@@ -474,6 +514,7 @@ impl<'a> Ims<'a> {
             .map_err(|e| format!("offering the connection manager: {e}"))?;
         Ok(Self {
             config,
+            slot,
             endpoint,
             imsa,
             nas,
@@ -495,6 +536,23 @@ impl<'a> Ims<'a> {
         let mut dcm_buf = vec![0u8; 65536];
         let mut udp_buf = vec![0u8; 4096];
         let mut attempt = Attempt::start();
+        match self
+            .imsa
+            .request(Message::request(IMSA_GET_REGISTRATION_STATUS), TIMEOUT)
+            .await
+        {
+            Ok(reply) => match (reply.result(), ims_registration_answer(&reply)) {
+                (Ok(()), Some(status)) => {
+                    if let Some(r) = attempt.registered(ims_registered(status)) {
+                        report(r);
+                        self.log_ims_services().await;
+                    }
+                }
+                (Ok(()), None) => log("IMSA registration status missing"),
+                (Err(e), _) => log(format!("IMSA registration status: {e}")),
+            },
+            Err(e) => log(format!("IMSA registration status: {e}")),
+        }
         loop {
             let turn = {
                 let dcm = async {
@@ -571,11 +629,29 @@ impl<'a> Ims<'a> {
                     }
                 }
                 Turn::Imsa(msg) => {
-                    if msg.id == IMSA_REGISTRATION_CHANGED
-                        && let Some(&[now]) = msg.tlv(0x01)
-                        && let Some(r) = attempt.registered(now == 1)
-                    {
-                        report(r);
+                    if let Some(status) = ims_registration(&msg) {
+                        let code = msg.tlv(0x10).and_then(|v| match *v {
+                            [a, b] => Some(u16::from_le_bytes([a, b])),
+                            _ => None,
+                        });
+                        let text = msg
+                            .tlv(0x12)
+                            .and_then(|v| std::str::from_utf8(v).ok())
+                            .map(|s| s.trim_end_matches('\0'))
+                            .filter(|s| !s.is_empty());
+                        if code.is_some_and(|c| c != 0) || text.is_some() {
+                            log(format!(
+                                "IMS registration status {status}, error {}: {}",
+                                code.unwrap_or(0),
+                                text.unwrap_or("no message")
+                            ));
+                        }
+                        if let Some(r) = attempt.registered(ims_registered(status)) {
+                            report(r);
+                            if ims_registered(status) {
+                                self.log_ims_services().await;
+                            }
+                        }
                     }
                 }
                 Turn::Nas(msg) => {
@@ -600,10 +676,29 @@ impl<'a> Ims<'a> {
                         && let Some(b) = self.bearer.take()
                     {
                         log("the IMS bearer went down");
-                        self.indicate(&b.token, None).await?;
+                        self.indicate(&b.token, b.instance, None).await?;
                     }
                 }
             }
+        }
+    }
+
+    async fn log_ims_services(&self) {
+        match self
+            .imsa
+            .request(Message::request(IMSA_GET_SERVICES_STATUS), TIMEOUT)
+            .await
+        {
+            Ok(reply) => match reply.result() {
+                Ok(()) => log(format!(
+                    "IMS services: sms {:?}, voice {:?}, sms technology {:?}",
+                    u32_tlv(&reply, 0x10),
+                    u32_tlv(&reply, 0x11),
+                    u32_tlv(&reply, 0x13)
+                )),
+                Err(e) => log(format!("IMS services status: {e}")),
+            },
+            Err(e) => log(format!("IMS services status: {e}")),
         }
     }
 
@@ -614,12 +709,17 @@ impl<'a> Ims<'a> {
             .map_err(|e| format!("connection manager: {e}"))
     }
 
-    async fn indicate(&mut self, token: &[u8], address: Option<IpAddr>) -> Result<(), String> {
+    async fn indicate(
+        &mut self,
+        token: &[u8],
+        instance: u32,
+        address: Option<IpAddr>,
+    ) -> Result<(), String> {
         let Some(to) = self.modem else {
             return Ok(());
         };
         self.txn = self.txn.wrapping_add(1);
-        self.reply(bearer_indication(self.txn, token, address), to)
+        self.reply(bearer_indication(self.txn, token, instance, address), to)
             .await
     }
 
@@ -627,11 +727,15 @@ impl<'a> Ims<'a> {
         match msg.id {
             DCM_ACTIVATE => {
                 let token = msg.tlv(0x10).unwrap_or(&[0; 4]).to_vec();
+                let instance = u32_tlv(&msg, 0x13).unwrap_or(1);
+                let slot = u32_tlv(&msg, 0x12).unwrap_or(u32::from(self.slot)) as u8;
                 let apn = activation_apn(&msg).unwrap_or_default();
                 // A failure after a success reply resets the phone: refuse in
                 // the reply itself.
-                let started = if apn.eq_ignore_ascii_case(BEARER_APN) {
-                    self.start_bearer(token.clone()).await
+                let started = if slot != self.slot {
+                    Err(format!("slot {slot}, using slot {}", self.slot))
+                } else if apn.eq_ignore_ascii_case(BEARER_APN) {
+                    self.start_bearer(token.clone(), instance).await
                 } else {
                     Err(format!("no bearer for APN {apn:?}"))
                 };
@@ -641,9 +745,9 @@ impl<'a> Ims<'a> {
                         let reply = answer(&msg, DCM_OK)
                             .with(0x10, [DCM_BEARER])
                             .with(0x11, token.clone())
-                            .with(0x12, 1u32.to_le_bytes());
+                            .with(0x12, instance.to_le_bytes());
                         self.reply(reply, from).await?;
-                        self.indicate(&token, Some(address)).await
+                        self.indicate(&token, instance, Some(address)).await
                     }
                     Err(e) => {
                         log(format!("refusing a bearer: {e}"));
@@ -652,16 +756,18 @@ impl<'a> Ims<'a> {
                 }
             }
             DCM_DEACTIVATE => {
+                let instance = u32_tlv(&msg, 0x10).unwrap_or(1);
                 let reply = answer(&msg, DCM_OK)
                     .with(0x10, msg.tlv(0x01).unwrap_or(&[DCM_BEARER]).to_vec())
                     .with(0x11, msg.tlv(0x10).unwrap_or(&[0; 4]).to_vec());
                 self.reply(reply, from).await?;
-                if let Some(b) = self.bearer.take() {
+                let matches = self.bearer.as_ref().is_some_and(|b| b.instance == instance);
+                if matches && let Some(b) = self.bearer.take() {
                     if let Err(e) = data::stop(&b.wds, b.handle).await {
                         log(format!("stopping the IMS bearer: {e}"));
                     }
                     log("IMS bearer stopped, as the modem asked");
-                    self.indicate(&b.token, None).await?;
+                    self.indicate(&b.token, b.instance, None).await?;
                 }
                 Ok(())
             }
@@ -703,7 +809,7 @@ impl<'a> Ims<'a> {
 
     /// Step 4: starts the bearer; its address. IPv6 first: Iliad refuses
     /// IPv4 on its IMS profile (nx809j, 2026-11-02).
-    async fn start_bearer(&mut self, token: Vec<u8>) -> Result<IpAddr, String> {
+    async fn start_bearer(&mut self, token: Vec<u8>, instance: u32) -> Result<IpAddr, String> {
         if let Some(old) = self.bearer.take() {
             let _ = data::stop(&old.wds, old.handle).await;
         }
@@ -737,7 +843,12 @@ impl<'a> Ims<'a> {
             };
             match bearer_address(&wds, family).await {
                 Ok(address) => {
-                    self.bearer = Some(Bearer { wds, handle, token });
+                    self.bearer = Some(Bearer {
+                        wds,
+                        handle,
+                        token,
+                        instance,
+                    });
                     return Ok(address);
                 }
                 Err(e) => {
@@ -830,17 +941,57 @@ mod tests {
     }
 
     #[test]
+    fn reads_ims_registration() {
+        for status in 0..=3u32 {
+            let msg = Message::request(IMSA_REGISTRATION_CHANGED).with(0x11, status.to_le_bytes());
+            assert_eq!(ims_registration(&msg), Some(status));
+            assert_eq!(ims_registered(status), matches!(status, 2 | 3));
+        }
+        assert_eq!(
+            ims_registration(&Message::request(IMSA_REGISTRATION_CHANGED)),
+            None
+        );
+        assert_eq!(
+            ims_registration(&Message::request(0x22).with(0x11, 2u32.to_le_bytes())),
+            None
+        );
+        assert_eq!(
+            ims_registration(&Message::request(IMSA_REGISTRATION_CHANGED).with(0x11, [2, 0])),
+            None
+        );
+        let answer = Message::request(IMSA_GET_REGISTRATION_STATUS).with(0x12, 2u32.to_le_bytes());
+        assert_eq!(ims_registration_answer(&answer), Some(2));
+        assert_eq!(
+            ims_registration_answer(
+                &Message::request(IMSA_REGISTRATION_CHANGED).with(0x12, 2u32.to_le_bytes())
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn indicates_bearer_states() {
-        let up = bearer_indication(3, &[1, 2, 3, 4], Some(Ipv4Addr::new(10, 0, 0, 1).into()));
+        let up = bearer_indication(
+            3,
+            &[1, 2, 3, 4],
+            1,
+            Some(Ipv4Addr::new(10, 0, 0, 1).into()),
+        );
         assert_eq!(
             (up.kind, up.txn, up.id),
             (Kind::Indication, 3, DCM_ACTIVATE)
         );
         assert_eq!(up.tlv(0x02), Some(&DCM_OK[..]));
         assert_eq!(up.tlv(0x11).unwrap()[4..], *b"\x0810.0.0.1");
-        let v6 = bearer_indication(3, &[1, 2, 3, 4], Some("2001:db8::1".parse().unwrap()));
+        let v6 = bearer_indication(
+            3,
+            &[1, 2, 3, 4],
+            2,
+            Some("2001:db8::1".parse().unwrap()),
+        );
+        assert_eq!(v6.tlv(0x12), Some(&2u32.to_le_bytes()[..]));
         assert_eq!(v6.tlv(0x11).unwrap()[..5], [1, 0, 0, 0, 11]);
-        let down = bearer_indication(4, &[1, 2, 3, 4], None);
+        let down = bearer_indication(4, &[1, 2, 3, 4], 1, None);
         assert_eq!(down.tlv(0x02), Some(&DCM_DOWN[..]));
         assert_eq!(down.tlv(0x11), None);
     }

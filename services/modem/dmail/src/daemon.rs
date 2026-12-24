@@ -397,6 +397,7 @@ impl Daemon<'_> {
             dns_default: None,
             calls: Vec::new(),
             ims: Registration::Off,
+            ims_task: None,
             gnss: None,
             events,
             _tasks: tasks,
@@ -417,7 +418,7 @@ impl Daemon<'_> {
         }
         life.connect(self).await;
         if let Some(task) = life.start_ims(self, ims_tx).await {
-            life._tasks.push(task);
+            life.ims_task = Some(task);
         }
         // Calls already running when dmail started.
         match voice::calls(&life.m.voice).await {
@@ -862,6 +863,8 @@ struct Life {
     /// The modem's calls.
     calls: Vec<Tracked>,
     ims: Registration,
+    /// The running IMS task, if the device has IMS.
+    ims_task: Option<Task<()>>,
     /// The modem's GNSS engine, if it has one.
     gnss: Option<Gnss>,
     events: Sender<Event>,
@@ -1208,7 +1211,21 @@ impl Life {
         let report = move |r| {
             let _ = tx.try_send(Event::Ims(r));
         };
-        Some(d.ex.spawn(ims::run(config, parent, self.endpoint, report)))
+        Some(d.ex.spawn(ims::run(
+            config,
+            d.settings.sim_slot,
+            parent,
+            self.endpoint,
+            report,
+        )))
+    }
+
+    async fn restart_ims(&mut self, d: &Daemon<'_>) {
+        if let Some(task) = self.ims_task.take() {
+            task.cancel().await;
+        }
+        let tx = self.events.clone();
+        self.ims_task = self.start_ims(d, tx).await;
     }
 
     async fn on_ims(&mut self, d: &Daemon<'_>, props: &mut ModemProps, r: Registration) {
@@ -1641,12 +1658,14 @@ impl Life {
             }
             Command::Send(id) => {
                 let report = d.settings.delivery_reports;
+                let on_ims = self.ims == Registration::Registered;
                 let task = send(
                     d.bus.clone(),
                     d.store.clone(),
                     self.m.wms.clone(),
                     id,
                     report,
+                    on_ims,
                 );
                 d.ex.spawn(task).detach();
             }
@@ -1727,6 +1746,7 @@ impl Life {
             self.refresh_network(d, props).await;
             self.connect(d).await;
         }
+        self.restart_ims(d).await;
     }
 
     /// One PIN attempt. The PIN goes no further than the modem. Publishes
@@ -1947,7 +1967,14 @@ async fn settle(d: &Daemon<'_>, r: &pdu::StatusReport) {
 
 /// Sends a stored outgoing message, part by part; with `report`, every part
 /// asks for a status report.
-async fn send(bus: Bus, store: Arc<Mutex<Store>>, wms: Rc<Client>, id: u64, report: bool) {
+async fn send(
+    bus: Bus,
+    store: Arc<Mutex<Store>>,
+    wms: Rc<Client>,
+    id: u64,
+    report: bool,
+    on_ims: bool,
+) {
     let message = store.lock().unwrap().outgoing(id);
     let parts = match message {
         Ok(Some((peer, text))) => pdu::encode_submit(&peer, &text, (now() & 0xff) as u8, report)
@@ -1956,7 +1983,7 @@ async fn send(bus: Bus, store: Arc<Mutex<Store>>, wms: Rc<Client>, id: u64, repo
         Err(e) => Err(e.to_string()),
     };
     let sent = match parts {
-        Ok(parts) => send_parts(&store, &wms, id, &parts, report).await,
+        Ok(parts) => send_parts(&store, &wms, id, &parts, report, on_ims).await,
         Err(e) => Err(e),
     };
     let state = match sent {
@@ -1980,9 +2007,10 @@ async fn send_parts(
     id: u64,
     parts: &[Vec<u8>],
     report: bool,
+    on_ims: bool,
 ) -> Result<(), String> {
     for part in parts {
-        match wms::raw_send(wms, part).await {
+        match wms::raw_send(wms, part, on_ims).await {
             Ok((Ok(reference), _)) => {
                 if report && let Err(e) = store.lock().unwrap().await_report(id, reference) {
                     log(format!("SMS {id}: {e}"));
