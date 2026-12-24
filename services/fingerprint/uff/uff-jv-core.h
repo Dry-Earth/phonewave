@@ -365,6 +365,13 @@ static int jv_storage_start(struct jv_files *f, struct qcomtee_object *root, str
             fprintf(stderr, "unsafe state dir %s\n", dirs[i]); return -1;
         }
     }
+    /* goodix-secure-storage owns the TEE's global storage listeners while it
+     * runs (needed by KeyMint/Gatekeeper for encryption); its callbacks also
+     * serve this TA, so do not fight it for the same listener IDs. */
+    if (access("/run/goodix-secure-storage", F_OK) == 0) {
+        fprintf(stderr, "using external TEE storage listener\n");
+        return 0;
+    }
     uint32_t id = 87;
     struct qcomtee_param args[] = { input(&id, 4), object_out() };
     if (invoke(env, "open IRegisterListenerCBO", 0, args, 2)) return -1;
@@ -385,15 +392,6 @@ static int jv_storage_start(struct jv_files *f, struct qcomtee_object *root, str
         if (ret || result) {
             if (ret) qcomtee_object_refs_dec(&l->callback);
             fprintf(stderr, "register listener %#x failed (ret=%d result=%u)\n", l->id, ret, result);
-            if (i == 0) {
-                /* A system-wide secure-storage daemon (goodix-secure-storage)
-                 * already owns the TEE's GPFS listener; its callbacks serve
-                 * this TA too, so use it instead of registering our own. */
-                fprintf(stderr, "using external TEE storage listener\n");
-                qcomtee_object_refs_dec(&f->registration);
-                f->registration = NULL;
-                return 0;
-            }
             return -1;
         }
         f->listeners[i] = l;
