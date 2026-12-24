@@ -128,6 +128,18 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
         fprintf(stderr, "KEYMASTER init 0x%x: transport=%d out=%zu status=%d\n",
                 q[0], sret, out, is);
     }
+    {
+        static const unsigned char clockreq[] = { 0xad, 0xde, 0, 0, 0x82, 0x18, 0x61, 0x81, 0 };
+        unsigned char clockrsp[32768];
+        size_t clocklen = sizeof(clockrsp);
+        memset(clockrsp, 0, sizeof(clockrsp));
+        int cr = keymaster_exchange(km, clockreq, sizeof(clockreq), clockrsp, &clocklen);
+        fprintf(stderr, "ONEKEYMINT clock raw: ret=%d size=%zu first=", cr, clocklen);
+        for (int i = 0; i < 32 && (size_t)i < clocklen; i++)
+            fprintf(stderr, "%02x", clockrsp[i]);
+        fprintf(stderr, "\n");
+    }
+
     struct keymaster_agreement_result agreement;
     int ksr = keymaster_shared_secret_agree_single_tee(keymaster_exchange, km, &agreement);
     fprintf(stderr, "ONEKEYMINT shared-secret: ret=%d stage=%s exchange=%d keymint=%d already_ready=%u\n",
