@@ -477,9 +477,8 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
     uint64_t us = (uint64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
     memcpy((char *)packet + 0x10, &us, 8);
-    if (packet[0] == 2 && packet[1] < 2100 && packet[1] >= 1000) req[0] = 0xf000 + (uint32_t)size;
-    else req[0] = (uint32_t)size;
-    packet[6] = (uint32_t)size; packet[7] = req[0] & 0xf000;
+    req[0] = (uint32_t)size;
+    packet[6] = (uint32_t)size; packet[7] = 0;
     memset(mapping, 0, allocation); memcpy(mapping, packet, size);
     struct qcomtee_param args[] = {
         input(req, 64), input(rsp, 64), input(offsets, 16), input(&is64, 4),
