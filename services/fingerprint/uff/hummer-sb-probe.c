@@ -4,6 +4,8 @@
 #define UFF_PROBE_LIBRARY
 #include "uff-jv-core.h"
 
+static struct qcomtee_object *probe_root;
+
 static struct qcomtee_object *load_named(struct qcomtee_object *loader,
                                          const char *name, const char *path,
                                          int style)
@@ -21,7 +23,7 @@ static struct qcomtee_object *load_named(struct qcomtee_object *loader,
 
     if (style == 3) {
         struct qcomtee_object *memory = NULL;
-        if (qcomtee_memory_object_alloc((size_t)size, NULL, &memory)) goto out;
+        if (qcomtee_memory_object_alloc((size_t)size, probe_root, &memory)) goto out;
         memcpy(qcomtee_memory_object_addr(memory), elf, (size_t)size);
         struct qcomtee_param args[] = {
             input((void *)name, strlen(name)), object_in(memory), object_out()
@@ -154,6 +156,7 @@ int main(int argc, char **argv)
 
     struct qcomtee_object *root = qcomtee_object_root_init("/dev/tee0", tee_call, NULL, NULL);
     if (!root) { fprintf(stderr, "/dev/tee0 failed\n"); return 1; }
+    probe_root = root;
     uint32_t uid = geteuid();
     const char client[] = "hummer-sb-probe";
     unsigned char cred[] = { 0xa2, 1, 0x1a, uid >> 24, uid >> 16, uid >> 8, uid, 3,
