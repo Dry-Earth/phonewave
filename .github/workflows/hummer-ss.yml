@@ -1,4 +1,4 @@
-name: hummer-ss
+﻿name: hummer-ss
 
 on:
   push:
@@ -42,8 +42,8 @@ jobs:
         run: |
           set -eu
           out=$PWD/out; include=$PWD/include; mkdir -p "$out" "$include/linux"
-          curl -fsSL https://raw.githubusercontent.com/Dry-Earth/ace5pro-hummer-linux/hummer/include/uapi/linux/tee.h -o "$include/linux/tee.h"
-          curl -fsSL https://raw.githubusercontent.com/Dry-Earth/ace5pro-hummer-linux/hummer/include/uapi/linux/tee_fp.h -o "$include/linux/tee_fp.h"
+          curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/Dry-Earth/ace5pro-hummer-linux/hummer/include/uapi/linux/tee.h -o "$include/linux/tee.h"
+          curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/Dry-Earth/ace5pro-hummer-linux/hummer/include/uapi/linux/tee_fp.h -o "$include/linux/tee_fp.h"
           cc="aarch64-linux-gnu-gcc -std=gnu11 -D_GNU_SOURCE -fPIC -O2 -g"
           deps="-DUSE_QCBOR -I$include -Iquic-teec/libqcomtee/include -Iquic-teec/libqcomtee/src -Iqcbor/inc"
           objs=""
@@ -65,3 +65,4 @@ jobs:
         with:
           name: goodix-secure-storage
           path: out/goodix-secure-storage
+
