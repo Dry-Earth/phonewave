@@ -62,6 +62,8 @@ static int invoke(struct qcomtee_object *o, const char *what, uint32_t op,
 static int device_identity(void)
 {
     struct stat st;
+    if (!stat("/dev/tee_fp", &st) && S_ISCHR(st.st_mode)) return 0;
+    if (!stat("/dev/fingerprint_dev", &st) && S_ISCHR(st.st_mode)) return 0;
     if (!stat("/sys/bus/platform/drivers/oplus-uff-fp", &st) && S_ISDIR(st.st_mode)) return 0;
     if (!stat("/sys/bus/platform/drivers/tee-fp", &st) && S_ISDIR(st.st_mode)) return 0;
     return -1;
