@@ -507,6 +507,14 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
         fprintf(stderr, " req:");
         for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", req[i]);
         fprintf(stderr, " offs=%u,%u,%u,%u is64=%u\n", offsets[0], offsets[1], offsets[2], offsets[3], is64);
+        fprintf(stderr, "JV cmd=%u ubufs: a0=%p s0=%zu a1=%p s1=%zu a4=%p s4=%zu a5=%p s5=%zu rsp=%p\n",
+                packet[1], args[0].ubuf.addr, args[0].ubuf.size, args[1].ubuf.addr, args[1].ubuf.size,
+                args[4].ubuf.addr, args[4].ubuf.size, args[5].ubuf.addr, args[5].ubuf.size, (void *)rsp);
+        if (args[5].ubuf.addr && args[5].ubuf.addr != (void *)rsp) {
+            fprintf(stderr, "JV cmd=%u a5data:", packet[1]);
+            for (int i = 0; i < 32; i++) fprintf(stderr, " %08x", ((uint32_t *)args[5].ubuf.addr)[i]);
+            fprintf(stderr, "\n");
+        }
     }
     if (packet[0] == 2) {
         int32_t qres = (int32_t)rsp[4];
