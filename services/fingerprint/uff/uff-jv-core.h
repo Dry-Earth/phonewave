@@ -640,7 +640,6 @@ done:
     int result = -1;
     if (!sret && km_status == 0 && len > 0 && (uint32_t)(off + len) <= 256 && off >= 0) {
         uint32_t msg[0x130 / 4] = { 2, 0x7e4 };
-        msg[2] = UINT32_MAX;
         memcpy((char *)msg + 0x30, resp, 256);
         int st = uff_command(root, app, msg, sizeof(msg));
         fprintf(stderr, "SET_HMACKEY status=%d\n", st);
