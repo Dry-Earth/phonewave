@@ -1,0 +1,56 @@
+name: hummer-sb-probe
+
+on:
+  push:
+    paths:
+      - 'services/fingerprint/uff/hummer-sb-probe.c'
+      - 'services/fingerprint/uff/uff-jv-core.h'
+      - '.github/workflows/hummer-sb-probe.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - name: Fetch libqcomtee and QCBOR
+        run: |
+          git init quic-teec
+          git -C quic-teec fetch --depth 1 https://github.com/qualcomm/quic-teec.git 736419e25a2036aac3292a10a93e394a90750ca3
+          git -C quic-teec checkout FETCH_HEAD
+          git init qcbor
+          git -C qcbor fetch --depth 1 https://github.com/laurencelundblade/QCBOR.git a3fce5f34d7b30f12d7b9161185171c6fe137737
+          git -C qcbor checkout FETCH_HEAD
+          git init minkipc
+          git -C minkipc fetch --depth 1 https://github.com/qualcomm/minkipc.git 6ab4aedfbbacd366f0e064c1c72b09ad54b31761
+          git -C minkipc checkout FETCH_HEAD
+      - name: Build
+        run: |
+          set -eu
+          out=$PWD/out; include=$PWD/services/fingerprint/uff/include
+          mkdir -p "$out" "$include/linux"
+          curl -fsSL https://raw.githubusercontent.com/Dry-Earth/ace5pro-hummer-linux/hummer/include/uapi/linux/tee.h -o "$include/linux/tee.h"
+          cc="aarch64-linux-gnu-gcc -std=gnu11 -D_GNU_SOURCE -fPIC -O2 -g"
+          deps="-DUSE_QCBOR -I$include -Iquic-teec/libqcomtee/include -Iqcbor/inc"
+          objs=""
+          for f in qcomtee_object.c objects/credentials_obj.c objects/mem_obj.c; do
+            $cc $deps -Iquic-teec/libqcomtee/src -c "quic-teec/libqcomtee/src/$f" -o "$out/$(basename $f .c).o"
+            objs="$objs $out/$(basename $f .c).o"
+          done
+          for f in UsefulBuf ieee754 qcbor_encode qcbor_decode qcbor_err_to_str; do
+            $cc $deps -c "qcbor/src/$f.c" -o "$out/$f.o"
+            objs="$objs $out/$f.o"
+          done
+          aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -O2 -static -pthread \
+            -I"$include" -Iquic-teec/libqcomtee/include \
+            -Iminkipc/listeners/libfsservice/fs -Iminkipc/listeners/libfsservice/gpfs -Iminkipc/listeners/libfsservice/cmn \
+            services/fingerprint/uff/hummer-sb-probe.c $objs -lm -o "$out/hummer-sb-probe"
+          file "$out/hummer-sb-probe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hummer-sb-probe
+          path: out/hummer-sb-probe
