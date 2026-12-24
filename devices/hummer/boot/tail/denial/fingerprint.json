@@ -10,5 +10,6 @@
   "height": 204,
   "max_duration_ms": 10000,
   "settle_ms": 100,
-  "illumination_backend": "panel_fd"
+  "illumination_backend": "panel_fd",
+  "dim_layer": [[0, 255], [4094, 245]]
 }
