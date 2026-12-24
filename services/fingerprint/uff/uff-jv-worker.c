@@ -256,29 +256,35 @@ static int uff_operate(struct qcomtee_object *root,struct qcomtee_object *app,vo
 static int uff_standby_verify(struct qcomtee_object *root,struct qcomtee_object *app,void *opaque)
 {
     struct uff_result *r=opaque;char command[16];
+    int tee_fp=access("/dev/tee_fp",R_OK|W_OK)==0;
     /* Exact signed fp_init ends with matcher[2] -> gf_uff_sensor_sleep.
-     * Preserve that sleeping sensor's rail/reset state; the kernel gates its
-     * IRQ and permits suspend only after this explicit quiescent transition.
-     */
+     * On UFF control nodes preserve that sleeping sensor's rail/reset state.
+     * hummer's tee-fp node has no retained-standby ioctl, so just hold power
+     * on while the helper waits for the finger. */
     uint32_t standby=1;
     struct uff_fp_state before,after;
-    if (uff_power_control<0 || ioctl(uff_power_control,UFF_FP_IOC_ENABLE_POWER) ||
+    if (uff_power_control<0 ||
+        ioctl(uff_power_control,tee_fp?TEE_FP_IOC_ENABLE_POWER:UFF_FP_IOC_ENABLE_POWER) ||
         prepare_sensor(root,app) || uff_service_database(root,app,r) ||
-        uff_simple(root,app,2019,0x30) ||
-        ioctl(uff_power_control,UFF_FP_IOC_SET_STANDBY,&standby) ||
-        ioctl(uff_power_control,UFF_FP_IOC_GET_STATE,&before) ||
-        before.version!=1 || before.powered!=1 || before.standby!=1) return -1;
+        uff_simple(root,app,2019,0x30)) return -1;
+    if (!tee_fp) {
+        if (ioctl(uff_power_control,UFF_FP_IOC_SET_STANDBY,&standby) ||
+            ioctl(uff_power_control,UFF_FP_IOC_GET_STATE,&before) ||
+            before.version!=1 || before.powered!=1 || before.standby!=1) return -1;
+    }
     fprintf(r->records,"UFW1 standby\n");
     if (fflush(r->records) || worker_control(command,86400000) || strcmp(command,"activate") || worker_stopping) return -1;
     struct timespec start,end;clock_gettime(CLOCK_MONOTONIC,&start);
-    standby=0;
-    if (ioctl(uff_power_control,UFF_FP_IOC_SET_STANDBY,&standby) ||
-        ioctl(uff_power_control,UFF_FP_IOC_GET_STATE,&after) || after.version!=1 ||
-        after.powered!=1 || after.standby ||
-        after.reset_sequence!=before.reset_sequence) return -1;
+    if (!tee_fp) {
+        standby=0;
+        if (ioctl(uff_power_control,UFF_FP_IOC_SET_STANDBY,&standby) ||
+            ioctl(uff_power_control,UFF_FP_IOC_GET_STATE,&after) || after.version!=1 ||
+            after.powered!=1 || after.standby ||
+            after.reset_sequence!=before.reset_sequence) return -1;
+        fprintf(stderr,"UFF retained reset_sequence=%u\n",after.reset_sequence);
+    }
     clock_gettime(CLOCK_MONOTONIC,&end);
     fprintf(stderr,"UFF timing activate_ms=%.3f\n",(end.tv_sec-start.tv_sec)*1000.0+(end.tv_nsec-start.tv_nsec)/1000000.0);
-    fprintf(stderr,"UFF retained reset_sequence=%u\n",after.reset_sequence);
     return uff_operate(root,app,opaque);
 }
 
