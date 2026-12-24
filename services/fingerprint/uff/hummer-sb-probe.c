@@ -250,8 +250,10 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
                 st = (!sret && out >= 12) ? le32(resp) : -1;
                 off = (!sret && out >= 12) ? le32(resp + 4) : 0;
                 len = (!sret && out >= 12) ? le32(resp + 8) : 0;
-                fprintf(stderr, "KEYMASTER retry 0x205/2 after %s: transport=%d out=%zu status=%d off=%d len=%d\n",
+                fprintf(stderr, "KEYMASTER retry 0x205/2 after %s: transport=%d out=%zu status=%d off=%d len=%d first=",
                         variant == 0 ? "0x48" : "0x40", sret, out, st, off, len);
+                for (int i = 0; i < 64 && (size_t)i < out; i++) fprintf(stderr, "%02x", resp[i]);
+                fprintf(stderr, "\n");
                 if (st == 0) break;
             }
             explicit_bzero(seed, sizeof(seed)); explicit_bzero(nonce, sizeof(nonce));
