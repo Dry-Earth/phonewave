@@ -7,12 +7,14 @@ use std::time::{Duration, Instant};
 use braun::camera;
 use braun::client::{self, Session};
 use braun::proto::{Reply, Request};
+use braun::torch;
 
 const USAGE: &str = "usage:
   braunctl list               the cameras, found here without the daemon
   braunctl cameras            the cameras braun offers
   braunctl preview ID FILE    one preview frame, as a PPM
-  braunctl shot ID FILE       a photo, as a JPEG";
+  braunctl shot ID FILE       a photo, as a JPEG
+  braunctl torch on|off [LEVEL]  set the rear flash torch (LEVEL 1..255, default 96)";
 
 /// Frames to stream before a preview or a photo, so exposure, white
 /// balance and focus have settled.
@@ -29,6 +31,12 @@ fn main() -> ExitCode {
         ["cameras"] => cameras(),
         ["preview", id, file] => preview(id, file),
         ["shot", id, file] => shot(id, file),
+        ["torch", "on"] => set_torch(torch::DEFAULT_LEVEL),
+        ["torch", "off"] => set_torch(0),
+        ["torch", "on", level] => match level.parse::<u8>() {
+            Ok(level @ 1..=255) => set_torch(level),
+            _ => Err(USAGE.to_string()),
+        },
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -38,6 +46,19 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn set_torch(level: u8) -> Result<(), String> {
+    torch::set(level).map_err(|error| format!("torch: {error}"))?;
+    println!(
+        "torch {}",
+        if level == 0 {
+            "off".to_string()
+        } else {
+            format!("on {level}/255")
+        }
+    );
+    Ok(())
 }
 
 fn list() {
