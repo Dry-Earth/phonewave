@@ -11,3 +11,12 @@ dl_datagrams = 16
 dl_datagram_size = 8192
 mtu_max = 1492
 route_metric = 50
+
+# ColorOS 17 ODM build identity from ro.build.id and ro.product.*. The
+# modem's IMS stack needs these before it registers on the 5G network.
+[ims]
+manufacturer = "OnePlus"
+model = "PKR110"
+build = "AP3A.240617.008"
+release = "17"
+sdk = "37"

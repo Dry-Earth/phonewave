@@ -533,8 +533,9 @@ async fn send(number: &str, text: &str) -> Result {
     let parts =
         pdu::encode_submit(number, text, nanos as u8, false).map_err(|e| format!("{e:?}"))?;
     let wms = client(service::WMS).await?;
+    let on_ims = sms_on_ims().await;
     for (part, n) in parts.iter().zip(1..) {
-        match wms::raw_send(&wms, part).await? {
+        match wms::raw_send(&wms, part, on_ims).await? {
             (Ok(reference), _) => println!("part {n}/{}: sent, reference {reference}", parts.len()),
             (Err(e), cause) => {
                 return Err(format!("part {n}/{}: {e}, cause {cause:?}", parts.len()).into());
@@ -542,6 +543,16 @@ async fn send(number: &str, text: &str) -> Result {
         }
     }
     Ok(())
+}
+
+async fn sms_on_ims() -> bool {
+    let query = async {
+        let conn = zbus::Connection::system().await?;
+        let modem = zbus::Proxy::new(&conn, "org.dmail", "/org/dmail", "org.dmail.Modem1").await?;
+        let state: String = modem.get_property("Ims").await?;
+        Ok::<_, zbus::Error>(state == "registered")
+    };
+    query.await.unwrap_or(false)
 }
 
 const LINK: &str = "rmnet_data0";
