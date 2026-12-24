@@ -560,63 +560,85 @@ fn undistort_pixels(
         return;
     }
     let source = pixels.to_vec();
+    let source_bytes: &[u8] = &source;
     let max_x = width - 1;
     let max_y = height - 1;
     let grid_x = (d.cols - 1) as f32;
     let grid_y = (d.rows - 1) as f32;
-    let sample = |x: f32, y: f32, dest: &mut [u8]| {
-        let x = x.clamp(0.0, max_x as f32);
-        let y = y.clamp(0.0, max_y as f32);
-        let x0 = x.floor() as usize;
-        let y0 = y.floor() as usize;
-        let x1 = (x0 + 1).min(max_x);
-        let y1 = (y0 + 1).min(max_y);
-        let fx = x - x0 as f32;
-        let fy = y - y0 as f32;
-        let i00 = (y0 * width + x0) * channels;
-        let i10 = (y0 * width + x1) * channels;
-        let i01 = (y1 * width + x0) * channels;
-        let i11 = (y1 * width + x1) * channels;
-        for channel in 0..channels {
-            let top = f32::from(source[i00 + channel]) * (1.0 - fx)
-                + f32::from(source[i10 + channel]) * fx;
-            let bottom = f32::from(source[i01 + channel]) * (1.0 - fx)
-                + f32::from(source[i11 + channel]) * fx;
-            dest[channel] = (top * (1.0 - fy) + bottom * fy)
-                .round()
-                .clamp(0.0, 255.0) as u8;
+    let row_bytes = width * channels;
+    let threads = worker_threads(height);
+    let band = height.div_ceil(threads);
+    let pixels = &mut pixels[..height * row_bytes];
+    std::thread::scope(|scope| {
+        for (band_index, out) in pixels.chunks_mut(band * row_bytes).enumerate() {
+            let y_start = band_index * band;
+            let y_end = y_start + out.len() / row_bytes;
+            scope.spawn(move || {
+                for oy in y_start..y_end {
+                    let out_row = &mut out[(oy - y_start) * row_bytes..][..row_bytes];
+                    for ox in 0..width {
+                        let (full_x, full_y) =
+                            to_full.apply(ox as f32 + 0.5, oy as f32 + 0.5);
+                        let u = (full_x - d.cx) / d.fx;
+                        let v = (full_y - d.cy) / d.fy;
+                        let gx = ((u - d.x0) / d.dx).clamp(0.0, grid_x);
+                        let gy = ((v - d.y0) / d.dy).clamp(0.0, grid_y);
+                        let ix = gx.floor() as usize;
+                        let iy = gy.floor() as usize;
+                        let ix1 = (ix + 1).min(d.cols - 1);
+                        let iy1 = (iy + 1).min(d.rows - 1);
+                        let tx = gx - ix as f32;
+                        let ty = gy - iy as f32;
+                        let grid = |values: &[f32]| {
+                            let a = values[iy * d.cols + ix];
+                            let b = values[iy * d.cols + ix1];
+                            let c = values[iy1 * d.cols + ix];
+                            let e = values[iy1 * d.cols + ix1];
+                            (a * (1.0 - tx) + b * tx) * (1.0 - ty)
+                                + (c * (1.0 - tx) + e * tx) * ty
+                        };
+                        let xs = grid(&d.x);
+                        let ys = grid(&d.y);
+                        let source_x = d.cx + xs * d.fx;
+                        let source_y = d.cy + ys * d.fy;
+                        let (pixel_x, pixel_y) = from_full.apply(source_x, source_y);
+                        let x = (pixel_x - 0.5).clamp(0.0, max_x as f32);
+                        let y = (pixel_y - 0.5).clamp(0.0, max_y as f32);
+                        let x0 = x.floor() as usize;
+                        let y0 = y.floor() as usize;
+                        let x1 = (x0 + 1).min(max_x);
+                        let y1 = (y0 + 1).min(max_y);
+                        let fx = x - x0 as f32;
+                        let fy = y - y0 as f32;
+                        let i00 = (y0 * width + x0) * channels;
+                        let i10 = (y0 * width + x1) * channels;
+                        let i01 = (y1 * width + x0) * channels;
+                        let i11 = (y1 * width + x1) * channels;
+                        let dest = &mut out_row[ox * channels..][..channels];
+                        for channel in 0..channels {
+                            let top = f32::from(source_bytes[i00 + channel]) * (1.0 - fx)
+                                + f32::from(source_bytes[i10 + channel]) * fx;
+                            let bottom = f32::from(source_bytes[i01 + channel]) * (1.0 - fx)
+                                + f32::from(source_bytes[i11 + channel]) * fx;
+                            dest[channel] = (top * (1.0 - fy) + bottom * fy)
+                                .round()
+                                .clamp(0.0, 255.0)
+                                as u8;
+                        }
+                    }
+                }
+            });
         }
-    };
-    for oy in 0..height {
-        for ox in 0..width {
-            let (full_x, full_y) =
-                to_full.apply(ox as f32 + 0.5, oy as f32 + 0.5);
-            let u = (full_x - d.cx) / d.fx;
-            let v = (full_y - d.cy) / d.fy;
-            let gx = ((u - d.x0) / d.dx).clamp(0.0, grid_x);
-            let gy = ((v - d.y0) / d.dy).clamp(0.0, grid_y);
-            let ix = gx.floor() as usize;
-            let iy = gy.floor() as usize;
-            let ix1 = (ix + 1).min(d.cols - 1);
-            let iy1 = (iy + 1).min(d.rows - 1);
-            let tx = gx - ix as f32;
-            let ty = gy - iy as f32;
-            let grid = |values: &[f32]| {
-                let a = values[iy * d.cols + ix];
-                let b = values[iy * d.cols + ix1];
-                let c = values[iy1 * d.cols + ix];
-                let e = values[iy1 * d.cols + ix1];
-                (a * (1.0 - tx) + b * tx) * (1.0 - ty) + (c * (1.0 - tx) + e * tx) * ty
-            };
-            let xs = grid(&d.x);
-            let ys = grid(&d.y);
-            let source_x = d.cx + xs * d.fx;
-            let source_y = d.cy + ys * d.fy;
-            let (pixel_x, pixel_y) = from_full.apply(source_x, source_y);
-            let dest = (oy * width + ox) * channels;
-            sample(pixel_x - 0.5, pixel_y - 0.5, &mut pixels[dest..dest + channels]);
-        }
-    }
+    });
+}
+
+/// How many worker threads to split a preview frame's pixel work across.
+fn worker_threads(rows: usize) -> usize {
+    std::thread::available_parallelism()
+        .map(|threads| threads.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+        .min(rows.max(1))
 }
 
 /// Finishes a display-encoded RGB image: gentle edge-preserving noise
@@ -655,7 +677,9 @@ fn finish_pixels(
     if width < 3 || height < 3 || pixels.len() < width * height * channels {
         return;
     }
-    let luma: Vec<i16> = pixels
+    let row_bytes = width * channels;
+    let original = pixels[..height * row_bytes].to_vec();
+    let luma: Vec<i16> = original
         .chunks_exact(channels)
         .map(|p| {
             ((i32::from(p[red]) * 77 + i32::from(p[1]) * 150 + i32::from(p[blue]) * 29) >> 8)
@@ -663,64 +687,83 @@ fn finish_pixels(
         })
         .collect();
     let flat_limit = 4.0 + denoise * 10.0;
-    for y in 1..height - 1 {
-        for x in 1..width - 1 {
-            let at = y * width + x;
-            let center = i32::from(luma[at]);
-            let left = i32::from(luma[at - 1]);
-            let right = i32::from(luma[at + 1]);
-            let up = i32::from(luma[at - width]);
-            let down = i32::from(luma[at + width]);
-            let variation = ((left - center).abs()
-                + (right - center).abs()
-                + (up - center).abs()
-                + (down - center).abs()) as f32
-                / 4.0;
-            let pixel = at * channels;
-            if variation <= flat_limit {
-                // Flat area: blend each colour channel with its 3x3 mean,
-                // taking out both luminance and chroma noise.
-                for channel in [red, 1, blue] {
-                    let mut sum = 0i32;
-                    for dy in [0usize, 1, 2] {
-                        for dx in [0usize, 1, 2] {
-                            let neighbor =
-                                ((y + dy - 1) * width + (x + dx - 1)) * channels + channel;
-                            sum += i32::from(pixels[neighbor]);
+    let threads = worker_threads(height);
+    let band = height.div_ceil(threads);
+    let pixels = &mut pixels[..height * row_bytes];
+    let original_bytes: &[u8] = &original;
+    let luma_values: &[i16] = &luma;
+    std::thread::scope(|scope| {
+        for (band_index, out) in pixels.chunks_mut(band * row_bytes).enumerate() {
+            let y_start = band_index * band;
+            let y_end = y_start + out.len() / row_bytes;
+            scope.spawn(move || {
+                let first = y_start.max(1);
+                let last = y_end.min(height - 1);
+                for y in first..last {
+                    let out_row = &mut out[(y - y_start) * row_bytes..][..row_bytes];
+                    for x in 1..width - 1 {
+                        let at = y * width + x;
+                        let center = i32::from(luma_values[at]);
+                        let left = i32::from(luma_values[at - 1]);
+                        let right = i32::from(luma_values[at + 1]);
+                        let up = i32::from(luma_values[at - width]);
+                        let down = i32::from(luma_values[at + width]);
+                        let variation = ((left - center).abs()
+                            + (right - center).abs()
+                            + (up - center).abs()
+                            + (down - center).abs()) as f32
+                            / 4.0;
+                        let pixel = at * channels;
+                        if variation <= flat_limit {
+                            // Flat area: blend each colour channel with its 3x3
+                            // mean, taking out both luminance and chroma noise.
+                            for channel in [red, 1, blue] {
+                                let mut sum = 0i32;
+                                for dy in [0usize, 1, 2] {
+                                    for dx in [0usize, 1, 2] {
+                                        let neighbor = ((y + dy - 1) * width + (x + dx - 1))
+                                            * channels
+                                            + channel;
+                                        sum += i32::from(original_bytes[neighbor]);
+                                    }
+                                }
+                                let old = f32::from(original_bytes[pixel + channel]);
+                                let average = sum as f32 / 9.0;
+                                let value = (old + (average - old) * denoise).round();
+                                out_row[x * channels + channel] =
+                                    value.clamp(0.0, 255.0) as u8;
+                            }
+                            continue;
+                        }
+                        let sum = left
+                            + right
+                            + up
+                            + down
+                            + i32::from(luma_values[at - width - 1])
+                            + i32::from(luma_values[at - width + 1])
+                            + i32::from(luma_values[at + width - 1])
+                            + i32::from(luma_values[at + width + 1])
+                            + center;
+                        let average = sum as f32 / 9.0;
+                        let base = center as f32;
+                        let detail = base - average;
+                        if detail.abs() <= 1.5 {
+                            continue;
+                        }
+                        let delta = (detail * sharpen).round() as i32;
+                        if delta == 0 {
+                            continue;
+                        }
+                        for channel in [red, 1, blue] {
+                            let value = (i32::from(original_bytes[pixel + channel]) + delta)
+                                .clamp(0, 255);
+                            out_row[x * channels + channel] = value as u8;
                         }
                     }
-                    let old = f32::from(pixels[pixel + channel]);
-                    let average = sum as f32 / 9.0;
-                    let value = (old + (average - old) * denoise).round();
-                    pixels[pixel + channel] = value.clamp(0.0, 255.0) as u8;
                 }
-                continue;
-            }
-            let sum = left
-                + right
-                + up
-                + down
-                + i32::from(luma[at - width - 1])
-                + i32::from(luma[at - width + 1])
-                + i32::from(luma[at + width - 1])
-                + i32::from(luma[at + width + 1])
-                + center;
-            let average = sum as f32 / 9.0;
-            let base = center as f32;
-            let detail = base - average;
-            if detail.abs() <= 1.5 {
-                continue;
-            }
-            let delta = (detail * sharpen).round() as i32;
-            if delta == 0 {
-                continue;
-            }
-            for channel in [red, 1, blue] {
-                let value = (i32::from(pixels[pixel + channel]) + delta).clamp(0, 255);
-                pixels[pixel + channel] = value as u8;
-            }
+            });
         }
-    }
+    });
 }
 
 /// Renders frame `data` (`stride` bytes a row) of `camera` to an
