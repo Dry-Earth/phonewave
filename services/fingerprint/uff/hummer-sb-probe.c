@@ -3,8 +3,30 @@
  * whether the Stock keymaster64 shared-secret negotiation starts working. */
 #define UFF_PROBE_LIBRARY
 #include "uff-jv-core.h"
+#include "../goodix/keymaster-shared-secret.h"
 
 static struct qcomtee_object *probe_root;
+
+/* OneKeyMint CBOR exchange, as used by the OnePlus 12R Goodix stack. */
+static int keymaster_exchange(void *context, const void *request,
+                              size_t request_size, void *response,
+                              size_t *response_size)
+{
+    unsigned char request_out[KEYMASTER_REQUEST_CAPACITY] = {0};
+    uint32_t offsets[4] = {0}, is64 = 1;
+    if (request_size > sizeof(request_out) || *response_size > KEYMASTER_REPLY_CAPACITY)
+        return -EMSGSIZE;
+    struct qcomtee_param p[] = {
+        input((void *)request, request_size), input(response, *response_size),
+        input(offsets, sizeof(offsets)), input(&is64, sizeof(is64)),
+        output(request_out, request_size), output(response, *response_size),
+        object_in(NULL), object_in(NULL), object_in(NULL), object_in(NULL)
+    };
+    int ret = invoke(context, "Keymaster command", 0, p, 10);
+    *response_size = p[5].ubuf.size;
+    explicit_bzero(request_out, sizeof(request_out));
+    return ret;
+}
 
 static struct qcomtee_object *load_named(struct qcomtee_object *loader,
                                          const char *name, const char *path,
@@ -106,6 +128,13 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
         fprintf(stderr, "KEYMASTER init 0x%x: transport=%d out=%zu status=%d\n",
                 q[0], sret, out, is);
     }
+    struct keymaster_agreement_result agreement;
+    int ksr = keymaster_shared_secret_agree_single_tee(keymaster_exchange, km, &agreement);
+    fprintf(stderr, "ONEKEYMINT shared-secret: ret=%d stage=%s exchange=%d keymint=%d already_ready=%u\n",
+            ksr, agreement.stage ? agreement.stage : "?", agreement.exchange_status,
+            agreement.keymint_status, (unsigned)agreement.already_ready);
+
+    memset(resp, 0, 4096); out = 0;
     sret = km_send(km, getreq, 8, resp, 4096, &out);
     int32_t st = (!sret && out >= 12) ? le32(resp) : -1;
     int32_t off = (!sret && out >= 12) ? le32(resp + 4) : 0;
