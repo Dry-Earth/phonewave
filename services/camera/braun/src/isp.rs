@@ -48,7 +48,7 @@ const NEUTRAL_TO: f32 = 0.4;
 /// the stock tuning dims it in low light to 0.6 and then 0.2.
 const SHADING_DIM: f32 = 0.4;
 /// The preview is at most about this wide, in source cells.
-pub const PREVIEW_CELLS: usize = 1024;
+pub const PREVIEW_CELLS: usize = 4096;
 /// The most digital gain auto exposure adds once time and analogue gain
 /// are spent: a dark scene is brightened as the RedMagic brightens it.
 const MAX_DIGITAL: f32 = 8.0;
