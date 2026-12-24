@@ -21,4 +21,9 @@ controller = "syna,s3910"
 actuator = "PMIH0108 HAP530 LRA"
 input_name = "qcom-spmi-haptics"
 
-# No [rtc] section: the device tree describes no RTC node.
+# PMK8550 RTC (rtc-pm8xxx, qcom,pmk8350-rtc) counts from an arbitrary base
+# and Linux cannot set it; rtc-offset keeps the UTC offset across boots.
+[rtc]
+driver = "rtc-pm8xxx"
+compatible = "qcom,pmk8350-rtc"
+settable = false
