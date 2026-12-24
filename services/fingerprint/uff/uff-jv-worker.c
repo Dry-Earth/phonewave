@@ -90,16 +90,31 @@ static int worker_control(char command[16],int timeout_ms)
     }
     return -1;
 }
+#define GOODIX_NATIVE_GROUP 941003u
+#include "../goodix/goodix-authorization.h"
 static int uff_begin_enrollment(struct qcomtee_object *root,struct qcomtee_object *app)
 {
     uint32_t pre[0x80/4]={2,2005},start[0xc8/4]={2,2006};
     if (uff_command(root,app,pre,sizeof(pre))) return -1;
     uint64_t challenge,native_user=941002;
     memcpy(&challenge,(char *)pre+0x78,8);
-    /* JIIOV HAL leaves start[0x30] and start[0x7c] zero. */
-    memcpy((char *)start+0x36,&challenge,8);
-    memcpy((char *)start+0x3e,&native_user,8);
+    fprintf(stderr,"JV challenge=0x%016llx\n",(unsigned long long)challenge);
+    unsigned char token[69]={0};
+    int auth=authorization_available()?worker_authorize(NULL,challenge,token):-ENOKEY;
+    if (!auth) {
+        /* hw_auth_token_t starts at packet+0x35; packet+0x34 is its
+         * expected version byte (0). */
+        memcpy((char *)start+0x35,token,sizeof(token));
+        fprintf(stderr,"JV enroll token authorized\n");
+    } else {
+        fprintf(stderr,"JV no fingerprint authorization broker (%d)\n",auth);
+        /* JIIOV HAL leaves start[0x30] and start[0x7c] zero. */
+        memcpy((char *)start+0x36,&challenge,8);
+        memcpy((char *)start+0x3e,&native_user,8);
+    }
+    explicit_bzero(token,sizeof(token));
     int status=uff_command(root,app,start,sizeof(start));
+    fprintf(stderr,"JV enroll start status=%d\n",status);
     explicit_bzero(pre,sizeof(pre));explicit_bzero(start,sizeof(start));
     return status;
 }
