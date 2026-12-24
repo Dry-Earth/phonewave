@@ -307,7 +307,8 @@ int main(int argc,char **argv)
         /* Logical discovery/open needs the validated board/control ABI, not
          * repeated algorithm initialization. No power or TA command is sent.
          */
-        int fd=open("/dev/fingerprint_dev",O_RDWR|O_CLOEXEC|O_NOFOLLOW);
+        const char *control_path=access("/dev/tee_fp",R_OK|W_OK)==0?"/dev/tee_fp":"/dev/fingerprint_dev";
+        int fd=open(control_path,O_RDWR|O_CLOEXEC|O_NOFOLLOW);
         struct stat node;int status=device_identity() || fd<0;
         if (!status) status=fstat(fd,&node) || !S_ISCHR(node.st_mode) || node.st_uid!=0 || (node.st_mode&077);
         if (fd>=0) close(fd);
