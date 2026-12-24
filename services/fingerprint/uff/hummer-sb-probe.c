@@ -75,6 +75,7 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
 
     unsigned char *resp = calloc(1, 4096), *req = calloc(1, 4096);
     size_t out = 0;
+    int sret;
     uint32_t getreq[2] = { 0x205, 2 };
 
     /* Sequence from the Galaxy Tab S9 secure-owner broker, sent before the
@@ -105,7 +106,7 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
         fprintf(stderr, "KEYMASTER init 0x%x: transport=%d out=%zu status=%d\n",
                 q[0], sret, out, is);
     }
-    int sret = km_send(km, getreq, 8, resp, 4096, &out);
+    sret = km_send(km, getreq, 8, resp, 4096, &out);
     int32_t st = (!sret && out >= 12) ? le32(resp) : -1;
     int32_t off = (!sret && out >= 12) ? le32(resp + 4) : 0;
     int32_t len = (!sret && out >= 12) ? le32(resp + 8) : 0;
