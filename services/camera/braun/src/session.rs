@@ -12,7 +12,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::camera::{self, Camera, Lens};
+use crate::camera::{self, Camera, Lens, Role};
 use crate::device::Device;
 use crate::gpu::Gpu;
 use crate::isp::{self, Exposure, Rendering, Tone};
@@ -35,6 +35,12 @@ const FINE: u32 = 20;
 /// Frames AE and AWB must have been unchanged before the focus sweep starts.
 const SETTLED_FRAMES: u32 = 4;
 const TRAVEL: u32 = 1023;
+/// Continuous autofocus: after a sweep, if the sharpness at the chosen focus
+/// stays below this share of the sweep's best for this many frames, sweep
+/// again. The cooldown keeps small scene fluctuations from hunting.
+const REFOCUS_RATIO: f32 = 0.65;
+const REFOCUS_FRAMES: u32 = 10;
+const REFOCUS_COOLDOWN: u32 = 30;
 /// Preview slots: one being written, one with the client, one spare.
 const SLOTS: usize = 3;
 
@@ -288,6 +294,9 @@ impl Session {
         let mut since_exposure = 0;
         let mut exposure_stable = 0u32;
         let mut sequence = 0u64;
+        let mut af_best = 0.0f32;
+        let mut af_cooldown = 0u32;
+        let mut af_low = 0u32;
         loop {
             if WANTED.load(Ordering::SeqCst) != self.id {
                 tell(
@@ -310,6 +319,9 @@ impl Session {
                     Request::Focus(x, y) => {
                         if let Some(lens) = &camera.lens {
                             sweep = Some(Sweep::coarse(x, y, lens));
+                            af_best = 0.0;
+                            af_cooldown = 0;
+                            af_low = 0;
                         }
                     }
                     Request::Release(slot) => {
@@ -378,10 +390,9 @@ impl Session {
             };
             isp::undistort_preview(bgra, pw, ph, &camera, self.zoom);
             let sensitivity = (exposure.gain * exposure.digital).max(1.0);
-            let noise = (sensitivity.log2() / 7.0).clamp(0.0, 1.0);
-            let denoise = 0.35 + 0.45 * noise;
-            let sharpen = 0.65 - 0.30 * noise;
-            isp::finish_bgra(bgra, pw, ph, sharpen, denoise);
+            let macro_camera = camera.role == Some(Role::Macro);
+            let (sharpen, denoise, noise) = isp::finish_strengths(sensitivity, macro_camera);
+            isp::finish_bgra(bgra, pw, ph, sharpen, denoise, noise);
             since_exposure += 1;
             let mut ae_changed = false;
             if since_exposure >= AE_EVERY
@@ -399,12 +410,36 @@ impl Session {
             } else {
                 exposure_stable = exposure_stable.saturating_add(1);
             }
-            isp::balance(&stats, &mut rendering, &camera.colour, exposure.digital);
+            isp::balance(&stats, &mut rendering, &camera.colour, sensitivity);
             if exposure_stable >= SETTLED_FRAMES
                 && let Some(active) = &mut sweep
-                && step_sweep(active, bgra, pw, ph, &device, &mut focus).map_err(failed)?
+                && let Some(best) =
+                    step_sweep(active, bgra, pw, ph, &device, &mut focus).map_err(failed)?
             {
                 sweep = None;
+                af_best = best;
+                af_cooldown = REFOCUS_COOLDOWN;
+                af_low = 0;
+            }
+            if sweep.is_none() && camera.lens.is_some() && exposure_stable >= SETTLED_FRAMES {
+                if af_cooldown > 0 {
+                    af_cooldown -= 1;
+                    af_low = 0;
+                } else {
+                    let now = isp::sharpness_slice(bgra, pw, ph, 0.5, 0.5);
+                    if af_best > 0.0 && now < af_best * REFOCUS_RATIO {
+                        af_low = af_low.saturating_add(1);
+                        if af_low >= REFOCUS_FRAMES {
+                            sweep = camera
+                                .lens
+                                .as_ref()
+                                .map(|lens| Sweep::coarse(0.5, 0.5, lens));
+                            af_low = 0;
+                        }
+                    } else {
+                        af_low = 0;
+                    }
+                }
             }
             // A client still reading every slot misses this frame.
             if let Some(slot) = held.iter().position(|held| !held)
@@ -478,8 +513,9 @@ impl Session {
     }
 }
 
-/// Measures the frame for the sweep and moves the lens on; true once the
-/// lens is at the sharpest position found.
+/// Measures the frame for the sweep and moves the lens on; `Some(score)`
+/// once the lens is at the sharpest position found, with that sweep's best
+/// sharpness for continuous autofocus.
 fn step_sweep(
     sweep: &mut Sweep,
     bgra: &[u8],
@@ -487,10 +523,10 @@ fn step_sweep(
     height: usize,
     device: &Device,
     focus: &mut u32,
-) -> std::io::Result<bool> {
+) -> std::io::Result<Option<f32>> {
     if sweep.wait > 0 {
         sweep.wait -= 1;
-        return Ok(false);
+        return Ok(None);
     }
     if sweep.next > 0 {
         let at = sweep.positions[sweep.next - 1];
@@ -500,17 +536,16 @@ fn step_sweep(
         ));
     }
     if sweep.next == sweep.positions.len() {
-        let best = sweep
+        let (best, best_score) = sweep
             .scores
             .iter()
             .fold((sweep.positions[0], f32::MIN), |a, &b| {
                 if b.1 > a.1 { b } else { a }
-            })
-            .0;
+            });
         if sweep.fine {
             *focus = best;
             device.focus(best)?;
-            return Ok(true);
+            return Ok(Some(best_score));
         }
         sweep.fine = true;
         let start = best
@@ -526,7 +561,7 @@ fn step_sweep(
     sweep.next += 1;
     // The frame being exposed while the lens moves is soft; measure the next.
     sweep.wait = 1;
-    Ok(false)
+    Ok(None)
 }
 
 /// Takes the bracketed burst around `exposure`.

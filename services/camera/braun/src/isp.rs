@@ -137,9 +137,9 @@ impl Rendering {
 }
 
 /// The lens shading gains of `colour` under a light of `light` kelvin at
-/// digital gain `digital`: the tuned maps interpolated in mired, dimmed as
-/// digital gain rises.
-fn shading_at(colour: &Colour, light: f32, digital: f32) -> [[f32; 3]; SHADING_NODES] {
+/// total sensitivity `sensitivity` (analogue times digital gain): the tuned
+/// maps interpolated in mired, dimmed as the sensor is pushed into low light.
+fn shading_at(colour: &Colour, light: f32, sensitivity: f32) -> [[f32; 3]; SHADING_NODES] {
     let maps = &colour.shading;
     if maps.is_empty() {
         return [[1.0; 3]; SHADING_NODES];
@@ -157,7 +157,10 @@ fn shading_at(colour: &Colour, light: f32, digital: f32) -> [[f32; 3]; SHADING_N
     } else {
         ((1e6 / light - 1e6 / a.ct) / (1e6 / b.ct - 1e6 / a.ct)).clamp(0.0, 1.0)
     };
-    let dim = (digital.ln() / MAX_DIGITAL.ln()).clamp(0.0, 1.0);
+    // Dim from 1x to about 16 x MAX_DIGITAL: high analogue gain lifts the
+    // corners' noise just as digital gain does, especially on the macro.
+    let full_sensitivity = 16.0 * MAX_DIGITAL;
+    let dim = (sensitivity.max(1.0).ln() / full_sensitivity.ln()).clamp(0.0, 1.0);
     let strength = 1.0 - (1.0 - SHADING_DIM) * dim;
     std::array::from_fn(|node| {
         std::array::from_fn(|channel| {
@@ -641,6 +644,20 @@ fn worker_threads(rows: usize) -> usize {
         .min(rows.max(1))
 }
 
+/// Denoise, sharpen and normalized noise level for a sensitivity (analogue
+/// times digital gain). Dark, high-gain frames trade sharpening for stronger
+/// noise reduction; the tiny macro sensor gets a little more still.
+pub fn finish_strengths(sensitivity: f32, macro_camera: bool) -> (f32, f32, f32) {
+    let noise = (sensitivity.max(1.0).log2() / 7.0).clamp(0.0, 1.0);
+    let mut denoise = 0.30 + 0.60 * noise;
+    let mut sharpen = 0.72 - 0.58 * noise;
+    if macro_camera {
+        denoise = (denoise + 0.08).min(0.96);
+        sharpen = (sharpen - 0.06).max(0.08);
+    }
+    (sharpen, denoise, noise)
+}
+
 /// Finishes a display-encoded RGB image: gentle edge-preserving noise
 /// reduction in flat areas and an unsharp mask on luma where there is detail.
 pub fn finish_rgb(
@@ -649,8 +666,9 @@ pub fn finish_rgb(
     height: usize,
     sharpen: f32,
     denoise: f32,
+    noise: f32,
 ) {
-    finish_pixels(pixels, width, height, 3, 0, 2, sharpen, denoise);
+    finish_pixels(pixels, width, height, 3, 0, 2, sharpen, denoise, noise);
 }
 
 /// The same finish for a BGRA preview buffer.
@@ -660,10 +678,12 @@ pub fn finish_bgra(
     height: usize,
     sharpen: f32,
     denoise: f32,
+    noise: f32,
 ) {
-    finish_pixels(pixels, width, height, 4, 2, 0, sharpen, denoise);
+    finish_pixels(pixels, width, height, 4, 2, 0, sharpen, denoise, noise);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_pixels(
     pixels: &mut [u8],
     width: usize,
@@ -673,6 +693,7 @@ fn finish_pixels(
     blue: usize,
     sharpen: f32,
     denoise: f32,
+    noise: f32,
 ) {
     if width < 3 || height < 3 || pixels.len() < width * height * channels {
         return;
@@ -686,7 +707,8 @@ fn finish_pixels(
                 as i16
         })
         .collect();
-    let flat_limit = 4.0 + denoise * 10.0;
+    let flat_limit = 4.0 + denoise * 24.0 + noise * 14.0;
+    let chroma_mix = (noise * 0.78).clamp(0.0, 0.88);
     let threads = worker_threads(height);
     let band = height.div_ceil(threads);
     let pixels = &mut pixels[..height * row_bytes];
@@ -747,17 +769,44 @@ fn finish_pixels(
                         let average = sum as f32 / 9.0;
                         let base = center as f32;
                         let detail = base - average;
-                        if detail.abs() <= 1.5 {
+                        let delta = if detail.abs() > 1.5 {
+                            (detail * sharpen).round() as i32
+                        } else {
+                            0
+                        };
+                        if delta == 0 && chroma_mix <= 0.0 {
                             continue;
                         }
-                        let delta = (detail * sharpen).round() as i32;
-                        if delta == 0 {
-                            continue;
+                        let mut sums = [0i32; 3];
+                        for (index, channel) in [red, 1, blue].into_iter().enumerate() {
+                            let mut total = 0i32;
+                            for dy in [0usize, 1, 2] {
+                                for dx in [0usize, 1, 2] {
+                                    let neighbor = ((y + dy - 1) * width + (x + dx - 1))
+                                        * channels
+                                        + channel;
+                                    total += i32::from(original_bytes[neighbor]);
+                                }
+                            }
+                            sums[index] = total;
                         }
-                        for channel in [red, 1, blue] {
-                            let value = (i32::from(original_bytes[pixel + channel]) + delta)
-                                .clamp(0, 255);
-                            out_row[x * channels + channel] = value as u8;
+                        let averages = [
+                            sums[0] as f32 / 9.0,
+                            sums[1] as f32 / 9.0,
+                            sums[2] as f32 / 9.0,
+                        ];
+                        let average_luma =
+                            (77.0 * averages[0] + 150.0 * averages[1] + 29.0 * averages[2])
+                                / 256.0;
+                        for (index, channel) in [red, 1, blue].into_iter().enumerate() {
+                            let old = f32::from(original_bytes[pixel + channel]);
+                            // Keep the original luma detail, but replace the
+                            // chroma with the neighbourhood's so bright gain
+                            // does not leave coloured speckle at edges.
+                            let kept = averages[index] + (base - average_luma);
+                            let mixed = old + (kept - old) * chroma_mix;
+                            let value = (mixed + delta as f32).round().clamp(0.0, 255.0) as u8;
+                            out_row[x * channels + channel] = value;
                         }
                     }
                 }
@@ -1157,8 +1206,22 @@ pub fn meter(stats: &Stats, current: Exposure, camera: &Camera) -> Option<Exposu
 
 /// Moves `rendering` toward the white balance `stats` show.
 /// Also sets the lens shading for that light at digital gain `digital`.
-pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, digital: f32) {
-    rendering.shading = shading_at(colour, rendering.light, digital);
+pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensitivity: f32) {
+    rendering.shading = shading_at(colour, rendering.light, sensitivity);
+    let brightest = stats
+        .zones
+        .iter()
+        .zip(&stats.counts)
+        .filter(|(_, &count)| count > 0)
+        .map(|(zone, &count)| zone[1] / count as f64)
+        .fold(0.0f64, f64::max);
+    if brightest <= 0.0 {
+        return;
+    }
+    let brightness_weight = |g: f64| {
+        let relative = (g / brightest).clamp(0.0, 1.0);
+        relative * relative
+    };
     let mut sum = [0f64; 3];
     for (zone, &count) in stats.zones.iter().zip(&stats.counts) {
         if count == 0 {
@@ -1170,16 +1233,17 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, digita
         }
         let (mut rg, mut bg) = ((zone[0] / zone[1]) as f32, (zone[2] / zone[1]) as f32);
         if colour.locus.is_empty() || project(colour, &mut rg, &mut bg).1 <= LOCUS_BAND {
+            let weight = brightness_weight(g);
             for channel in 0..3 {
-                sum[channel] += zone[channel];
+                sum[channel] += zone[channel] * weight;
             }
         }
     }
     if sum[1] <= 0.0 {
         // No zone inside the locus band (for example a frame filled with
         // saturated objects): weight each zone by how near it lies to the
-        // illuminant locus, so coloured objects do not drag the grey world
-        // off to their own colour.
+        // illuminant locus and how bright it is, so coloured objects and
+        // noisy shadows do not drag the grey world off to their own colour.
         for (zone, &count) in stats.zones.iter().zip(&stats.counts) {
             if count == 0 {
                 continue;
@@ -1195,7 +1259,8 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, digita
                 project(colour, &mut rg, &mut bg).1
             };
             let distance = f64::from(distance);
-            let weight = 1.0 / (distance * distance + 0.0025);
+            let weight =
+                brightness_weight(g) / (distance * distance + 0.0025);
             for channel in 0..3 {
                 sum[channel] += zone[channel] * weight;
             }
