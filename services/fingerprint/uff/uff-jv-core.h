@@ -62,7 +62,9 @@ static int invoke(struct qcomtee_object *o, const char *what, uint32_t op,
 static int device_identity(void)
 {
     struct stat st;
-    return stat("/sys/bus/platform/drivers/oplus-uff-fp", &st) || !S_ISDIR(st.st_mode) ? -1 : 0;
+    if (!stat("/sys/bus/platform/drivers/oplus-uff-fp", &st) && S_ISDIR(st.st_mode)) return 0;
+    if (!stat("/sys/bus/platform/drivers/tee-fp", &st) && S_ISDIR(st.st_mode)) return 0;
+    return -1;
 }
 
 /* ---- persist listener ------------------------------------------------ */
@@ -757,10 +759,12 @@ static int uff_run_device(const char *mode, const char *firmware,
     if (invoke(env, "open IQSEEComCompatAppLoader", 0, open_args, 2)) goto out;
     loader = open_args[1].object;
     if (!query) { ret = 0; goto out; }
-    control = open("/dev/fingerprint_dev", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    int tee_fp = access("/dev/tee_fp", R_OK | W_OK) == 0;
+    const char *control_path = tee_fp ? "/dev/tee_fp" : "/dev/fingerprint_dev";
+    control = open(control_path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     if (control < 0) { perror("fingerprint control"); goto out; }
     uff_power_control = control;
-    if (!standby && ioctl(control, UFF_FP_IOC_ENABLE_POWER)) { perror("fingerprint power"); goto out; }
+    if (!standby && ioctl(control, tee_fp ? TEE_FP_IOC_ENABLE_POWER : UFF_FP_IOC_ENABLE_POWER)) { perror("fingerprint power"); goto out; }
     spi = jv_load_app(root, loader, "uff_spi", spi_path);
     if (!spi) { fprintf(stderr, "load uff_spi failed (%s)\n", spi_path); goto out; }
     if (jv_identify(root, spi, uff_sensor_name, sizeof(uff_sensor_name))) { fprintf(stderr, "uff_spi identify failed\n"); goto out; }
@@ -791,7 +795,7 @@ out:
     if (spi) qcomtee_object_refs_dec(spi);
     if (files_started) jv_storage_stop(&files);
     if (control >= 0) {
-        if (ioctl(control, UFF_FP_IOC_DISABLE_POWER)) { perror("fingerprint power off"); ret = 1; uff_cleanup_ok = 0; }
+        if (ioctl(control, tee_fp ? TEE_FP_IOC_DISABLE_POWER : UFF_FP_IOC_DISABLE_POWER)) { perror("fingerprint power off"); ret = 1; uff_cleanup_ok = 0; }
         close(control); uff_power_control = -1;
     }
     if (loader) qcomtee_object_refs_dec(loader);
