@@ -172,8 +172,10 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
     int32_t st = (!sret && out >= 12) ? le32(resp) : -1;
     int32_t off = (!sret && out >= 12) ? le32(resp + 4) : 0;
     int32_t len = (!sret && out >= 12) ? le32(resp + 8) : 0;
-    fprintf(stderr, "KEYMASTER 0x205/2: transport=%d out=%zu status=%d off=%d len=%d\n",
+    fprintf(stderr, "KEYMASTER 0x205/2: transport=%d out=%zu status=%d off=%d len=%d first=",
             sret, out, st, off, len);
+    for (int i = 0; i < 64 && (size_t)i < out; i++) fprintf(stderr, "%02x", resp[i]);
+    fprintf(stderr, "\n");
 
     for (int a = 0; a < 2; a++) {
         uint32_t pre[2] = { 0x210, (uint32_t)a };
