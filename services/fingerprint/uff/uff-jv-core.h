@@ -101,15 +101,27 @@ static int jv_map(const char *path, char *out, size_t n, int *readonly)
         return 0;
     }
     static const char grp[] = "/denial-fingerprint/uff";
+    static const char cache[] = "/var/lib/phonewave-fingerprint/secure-cache";
     if (!strcmp(path, grp)) {
-        if (snprintf(out, n, JV_STATE_DIR "/fingerprint") >= (int)n) { errno = ENAMETOOLONG; return -1; }
+        if (snprintf(out, n, "%s", cache) >= (int)n) { errno = ENAMETOOLONG; return -1; }
         *readonly = 0;
         return 0;
     }
     if (!strncmp(path, grp, sizeof(grp) - 1) && path[sizeof(grp) - 1] == '/') {
         name = path + sizeof(grp);
         if (!*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) { errno = EACCES; return -1; }
-        if (snprintf(out, n, JV_STATE_DIR "/fingerprint/%s", name) >= (int)n) { errno = ENAMETOOLONG; return -1; }
+        /* goodix-secure-storage owns the GPFS 0x7000 listener and stores
+         * these files as uff-<name> / uff-template-<id> in secure-cache. */
+        char mapped[160];
+        if (!strncmp(name, "global_finger.db", 16)) {
+            if (snprintf(mapped, sizeof(mapped), "uff-%s", name) >= (int)sizeof(mapped)) { errno = ENAMETOOLONG; return -1; }
+        } else {
+            const char *p = name;
+            while (*p >= '0' && *p <= '9') p++;
+            if (p == name || strcmp(p, "") && strcmp(p, ".bak") && strcmp(p, ".bak.bak")) { errno = EACCES; return -1; }
+            if (snprintf(mapped, sizeof(mapped), "uff-template-%s", name) >= (int)sizeof(mapped)) { errno = ENAMETOOLONG; return -1; }
+        }
+        if (snprintf(out, n, "%s/%s", cache, mapped) >= (int)n) { errno = ENAMETOOLONG; return -1; }
         *readonly = 0;
         return 0;
     }
