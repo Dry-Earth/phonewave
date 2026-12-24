@@ -22,6 +22,8 @@ jobs:
           ref: main
           path: pw
           fetch-depth: 1
+      - name: Patch legacy JIIOV GPFS paths for hummer's C.15 TA
+        run: python3 self/.github/workflows/hummer-legacy-gp.py pw
       - name: Install cross compiler
         run: |
           sudo apt-get update
