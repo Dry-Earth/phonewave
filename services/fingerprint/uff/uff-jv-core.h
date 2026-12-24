@@ -497,7 +497,7 @@ out:
     return ret;
 }
 
-/* One shared-buffer command. Returns the TA status (0 success). Plain length framing. */
+/* One shared-buffer command. Returns the TA status (0 success). Plain length framing on the shared UFF request. */
 static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
                        uint32_t *packet, size_t size)
 {
@@ -868,4 +868,5 @@ out:
     return ret;
 }
 #endif
+
 
