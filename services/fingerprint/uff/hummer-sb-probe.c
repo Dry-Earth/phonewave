@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Diagnostic: load the stock eSE/StrongBox TA before keymaster64 and check
+ * whether the Stock keymaster64 shared-secret negotiation starts working. */
+#define UFF_PROBE_LIBRARY
+#include "uff-jv-core.h"
+
+static struct qcomtee_object *load_named(struct qcomtee_object *loader,
+                                         const char *name, const char *path,
+                                         int style)
+{
+    struct qcomtee_object *app = NULL;
+    unsigned char *elf = NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); return NULL; }
+    if (fseek(f, 0, SEEK_END)) goto out;
+    long size = ftell(f);
+    if (size < 64 || size > 32 * 1024 * 1024 || fseek(f, 0, SEEK_SET)) goto out;
+    elf = malloc((size_t)size);
+    if (!elf || fread(elf, 1, (size_t)size, f) != (size_t)size) goto out;
+    if (memcmp(elf, "\177ELF\002\001", 6)) { fprintf(stderr, "not ELF64: %s\n", path); goto out; }
+
+    if (style == 3) {
+        struct qcomtee_object *memory = NULL;
+        if (qcomtee_memory_object_alloc((size_t)size, NULL, &memory)) goto out;
+        memcpy(qcomtee_memory_object_addr(memory), elf, (size_t)size);
+        struct qcomtee_param args[] = {
+            input((void *)name, strlen(name)), object_in(memory), object_out()
+        };
+        int r = invoke(loader, name, 0, args, 3);
+        fprintf(stderr, "load3 %s: ret=%d app=%p\n", name, r, r ? NULL : args[2].object);
+        if (!r) app = args[2].object;
+        qcomtee_memory_object_release(memory);
+    } else {
+        char op[96];
+        char dist[64] = {0};
+        snprintf(op, sizeof(op), "load %s", name);
+        struct qcomtee_param args[] = {
+            input(elf, (size_t)size), input((void *)name, strlen(name)),
+            output(dist, sizeof(dist)), object_out()
+        };
+        int r = invoke(loader, op, 1, args, 4);
+        fprintf(stderr, "load4 %s: ret=%d app=%p dist=%.32s\n", name, r,
+                r ? NULL : args[3].object, dist);
+        if (!r) app = args[3].object;
+    }
+out:
+    if (elf) free(elf);
+    fclose(f);
+    return app;
+}
+
+static int km_send(struct qcomtee_object *km, void *req, size_t req_len,
+                   void *resp, size_t resp_cap, size_t *out_len)
+{
+    uint32_t is64 = 1;
+    struct qcomtee_param args[] = {
+        input(req, req_len), input(resp, resp_cap),
+        input(&is64, 0), input(&is64, 4),
+        output(req, req_len), output(resp, resp_cap),
+        object_in(NULL), object_in(NULL), object_in(NULL), object_in(NULL)
+    };
+    int ret = invoke(km, "keymaster64 sendRequest", 0, args, 10);
+    *out_len = ret ? 0 : args[5].ubuf.size;
+    return ret;
+}
+
+static int32_t le32(const void *p) { uint32_t v; memcpy(&v, p, 4); return (int32_t)v; }
+
+static void probe_km(struct qcomtee_object *loader, const char *km_path)
+{
+    struct qcomtee_object *km = load_named(loader, "keymaster64", km_path, 4);
+    if (!km) { fprintf(stderr, "keymaster64 did not load\n"); return; }
+
+    unsigned char *resp = calloc(1, 4096), *req = calloc(1, 4096);
+    size_t out = 0;
+    uint32_t getreq[2] = { 0x205, 2 };
+    int sret = km_send(km, getreq, 8, resp, 4096, &out);
+    int32_t st = (!sret && out >= 12) ? le32(resp) : -1;
+    int32_t off = (!sret && out >= 12) ? le32(resp + 4) : 0;
+    int32_t len = (!sret && out >= 12) ? le32(resp + 8) : 0;
+    fprintf(stderr, "KEYMASTER 0x205/2: transport=%d out=%zu status=%d off=%d len=%d\n",
+            sret, out, st, off, len);
+
+    if (!sret && st == -10020) {
+        uint32_t *g = (uint32_t *)req;
+        g[0] = 0x220e; g[1] = 4;
+        memset(resp, 0, 4096); out = 0;
+        sret = km_send(km, req, 8, resp, 4096, &out);
+        int32_t gs = (!sret && out >= 8) ? le32(resp) : -1;
+        uint32_t seed_len = (gs == 0) ? (uint32_t)le32(resp + 4) : 0;
+        fprintf(stderr, "KEYMASTER 0x220e: transport=%d out=%zu status=%d seed=%u\n",
+                sret, out, gs, seed_len);
+
+        if (!sret && gs == 0 && seed_len < 400 && 8 + seed_len + 32 <= out) {
+            unsigned char ta[512];
+            memcpy(ta, resp + 8, seed_len + 32);
+            for (int variant = 0; variant < 2; variant++) {
+                memset(req, 0, 4096);
+                uint32_t hdr[4] = { 0x220f, 4, 2, 0 };
+                memcpy(req, hdr, 12);
+                size_t p = 12;
+                for (int slot = 0; slot < 2; slot++) {
+                    int is_ta = slot == variant;
+                    uint32_t slen = is_ta ? seed_len : 32;
+                    memcpy(req + p, &slen, 4); p += 4;
+                    if (is_ta) { memcpy(req + p, ta, seed_len + 32); p += seed_len + 32; }
+                    else { memset(req + p, 0, 32 + 32); p += 32 + 32; }
+                }
+                memset(resp, 0, 4096); out = 0;
+                sret = km_send(km, req, p, resp, 4096, &out);
+                int32_t cs = (!sret && out >= 8) ? le32(resp) : -1;
+                uint32_t clen = (cs == 0) ? (uint32_t)le32(resp + 4) : 0;
+                fprintf(stderr, "KEYMASTER 0x220f v%d: transport=%d out=%zu status=%d len=%u\n",
+                        variant, sret, out, cs, clen);
+            }
+            memset(resp, 0, 4096); out = 0;
+            sret = km_send(km, getreq, 8, resp, 4096, &out);
+            st = (!sret && out >= 12) ? le32(resp) : -1;
+            off = (!sret && out >= 12) ? le32(resp + 4) : 0;
+            len = (!sret && out >= 12) ? le32(resp + 8) : 0;
+            fprintf(stderr, "KEYMASTER retry 0x205/2: transport=%d out=%zu status=%d off=%d len=%d\n",
+                    sret, out, st, off, len);
+            explicit_bzero(ta, sizeof(ta));
+        }
+    }
+    explicit_bzero(resp, 4096); explicit_bzero(req, 4096);
+    free(resp); free(req);
+    if (invoke(km, "unload keymaster64", 2, NULL, 0))
+        fprintf(stderr, "keymaster64 unload failed\n");
+    qcomtee_object_refs_dec(km);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr, "usage: %s strongbox.elf NAME keymaster64.elf [3|4]\n", argv[0]);
+        return 2;
+    }
+    int style = argc > 4 ? atoi(argv[4]) : 4;
+    setvbuf(stderr, NULL, _IONBF, 0);
+    setvbuf(stdout, NULL, _IONBF, 0);
+
+    struct qcomtee_object *root = qcomtee_object_root_init("/dev/tee0", tee_call, NULL, NULL);
+    if (!root) { fprintf(stderr, "/dev/tee0 failed\n"); return 1; }
+    uint32_t uid = geteuid();
+    const char client[] = "hummer-sb-probe";
+    unsigned char cred[] = { 0xa2, 1, 0x1a, uid >> 24, uid >> 16, uid >> 8, uid, 3,
+                             (unsigned char)(0x60 + sizeof(client) - 1) };
+    unsigned char cred_full[sizeof(cred) + sizeof(client) - 1];
+    memcpy(cred_full, cred, sizeof(cred));
+    memcpy(cred_full + sizeof(cred), client, sizeof(client) - 1);
+    struct qcomtee_param reg[] = { input(cred_full, sizeof(cred_full)), object_out() };
+    if (invoke(root, "registerLegacy", 1, reg, 2)) { fprintf(stderr, "registerLegacy failed\n"); return 1; }
+    struct qcomtee_object *env = reg[1].object;
+    uint32_t id = 122;
+    struct qcomtee_param open_args[] = { input(&id, 4), object_out() };
+    if (invoke(env, "open IQSEEComCompatAppLoader", 0, open_args, 2)) {
+        fprintf(stderr, "open app loader failed\n"); return 1;
+    }
+    struct qcomtee_object *loader = open_args[1].object;
+
+    struct qcomtee_object *sb = load_named(loader, argv[2], argv[1], style);
+    if (sb) {
+        /* Give the TA a moment to initialize/register any QSEE service. */
+        usleep(200000);
+        probe_km(loader, argv[3]);
+        char unload[96];
+        snprintf(unload, sizeof(unload), "unload %s", argv[2]);
+        fprintf(stderr, "unload %s: ret=%d\n", argv[2], invoke(sb, unload, 2, NULL, 0));
+        qcomtee_object_refs_dec(sb);
+    } else {
+        fprintf(stderr, "StrongBox TA did not load with name %s style %d\n", argv[2], style);
+        probe_km(loader, argv[3]);
+    }
+
+    qcomtee_object_refs_dec(loader);
+    qcomtee_object_refs_dec(env);
+    qcomtee_object_refs_dec(root);
+    return 0;
+}
