@@ -193,40 +193,68 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
         memset(resp, 0, 4096); out = 0;
         sret = km_send(km, req, 8, resp, 4096, &out);
         int32_t gs = (!sret && out >= 8) ? le32(resp) : -1;
-        uint32_t seed_len = (gs == 0) ? (uint32_t)le32(resp + 4) : 0;
-        fprintf(stderr, "KEYMASTER 0x220e: transport=%d out=%zu status=%d seed=%u\n",
-                sret, out, gs, seed_len);
+        uint32_t glen = (gs == 0) ? (uint32_t)le32(resp + 4) : 0;
+        fprintf(stderr, "KEYMASTER 0x220e: transport=%d out=%zu status=%d len=%u first=",
+                sret, out, gs, glen);
+        for (int i = 0; i < 96 && (size_t)i < out; i++) fprintf(stderr, "%02x", resp[i]);
+        fprintf(stderr, "\n");
 
-        if (!sret && gs == 0 && seed_len < 400 && 8 + seed_len + 32 <= out) {
-            unsigned char ta[512];
-            memcpy(ta, resp + 8, seed_len + 32);
+        unsigned char seed[32] = {0}, nonce[32] = {0};
+        int have_params = 0;
+        if (!sret && gs == 0 && glen == 73 && 8 + glen <= out) {
+            const unsigned char *d = resp + 8;
+            if (d[0] == 0xa2 && d[1] == 0x18 && d[2] == 0x29 && d[3] == 0x58 && d[4] == 0x20 &&
+                d[37] == 0x18 && d[38] == 0x2a && d[39] == 0x58 && d[40] == 0x20) {
+                memcpy(seed, d + 5, 32);
+                memcpy(nonce, d + 41, 32);
+                have_params = 1;
+                fprintf(stderr, "KEYMASTER 0x220e: parsed CBOR seed+nonce (32+32)\n");
+            }
+        }
+        if (!have_params && !sret && gs == 0 && glen == 73) {
+            /* Fallback to the fixed QCBOR layout {41: bstr32(seed), 42: bstr32(nonce)}. */
+            memcpy(seed, resp + 8 + 5, 32);
+            memcpy(nonce, resp + 8 + 41, 32);
+            have_params = 1;
+            fprintf(stderr, "KEYMASTER 0x220e: parsed raw CBOR seed+nonce fallback\n");
+        }
+
+        if (have_params) {
             for (int variant = 0; variant < 2; variant++) {
-                memset(req, 0, 4096);
-                uint32_t hdr[4] = { 0x220f, 4, 2, 0 };
-                memcpy(req, hdr, 12);
-                size_t p = 12;
-                for (int slot = 0; slot < 2; slot++) {
-                    int is_ta = slot == variant;
-                    uint32_t slen = is_ta ? seed_len : 32;
-                    memcpy(req + p, &slen, 4); p += 4;
-                    if (is_ta) { memcpy(req + p, ta, seed_len + 32); p += seed_len + 32; }
-                    else { memset(req + p, 0, 32 + 32); p += 32 + 32; }
+                unsigned char raw[0x48];
+                memset(raw, 0, sizeof(raw));
+                size_t raw_len = variant == 0 ? 0x48 : 0x40;
+                memcpy(raw, seed, 32);
+                memcpy(raw + 32, nonce, 32);
+                if (variant == 0) {
+                    uint64_t seed_len = 32;
+                    memcpy(raw + 64, &seed_len, sizeof(seed_len));
                 }
+                memset(req, 0, 4096);
+                uint32_t *h = (uint32_t *)req;
+                h[0] = 0x220f;
+                unsigned char *cbor = req + 4;
+                size_t c = 0;
+                cbor[c++] = 0xa1; cbor[c++] = 0x18; cbor[c++] = 0x2b; cbor[c++] = 0x58; cbor[c++] = (unsigned char)raw_len;
+                memcpy(cbor + c, raw, raw_len); c += raw_len;
                 memset(resp, 0, 4096); out = 0;
-                sret = km_send(km, req, p, resp, 4096, &out);
+                sret = km_send(km, req, 4 + c, resp, 4096, &out);
                 int32_t cs = (!sret && out >= 8) ? le32(resp) : -1;
                 uint32_t clen = (cs == 0) ? (uint32_t)le32(resp + 4) : 0;
-                fprintf(stderr, "KEYMASTER 0x220f v%d: transport=%d out=%zu status=%d len=%u\n",
-                        variant, sret, out, cs, clen);
+                fprintf(stderr, "KEYMASTER 0x220f cbor %s: transport=%d out=%zu status=%d len=%u first=",
+                        variant == 0 ? "0x48" : "0x40", sret, out, cs, clen);
+                for (int i = 0; i < 48 && (size_t)i < out; i++) fprintf(stderr, "%02x", resp[i]);
+                fprintf(stderr, "\n");
+                memset(resp, 0, 4096); out = 0;
+                sret = km_send(km, getreq, 8, resp, 4096, &out);
+                st = (!sret && out >= 12) ? le32(resp) : -1;
+                off = (!sret && out >= 12) ? le32(resp + 4) : 0;
+                len = (!sret && out >= 12) ? le32(resp + 8) : 0;
+                fprintf(stderr, "KEYMASTER retry 0x205/2 after %s: transport=%d out=%zu status=%d off=%d len=%d\n",
+                        variant == 0 ? "0x48" : "0x40", sret, out, st, off, len);
+                if (st == 0) break;
             }
-            memset(resp, 0, 4096); out = 0;
-            sret = km_send(km, getreq, 8, resp, 4096, &out);
-            st = (!sret && out >= 12) ? le32(resp) : -1;
-            off = (!sret && out >= 12) ? le32(resp + 4) : 0;
-            len = (!sret && out >= 12) ? le32(resp + 8) : 0;
-            fprintf(stderr, "KEYMASTER retry 0x205/2: transport=%d out=%zu status=%d off=%d len=%d\n",
-                    sret, out, st, off, len);
-            explicit_bzero(ta, sizeof(ta));
+            explicit_bzero(seed, sizeof(seed)); explicit_bzero(nonce, sizeof(nonce));
         }
     }
     explicit_bzero(resp, 4096); explicit_bzero(req, 4096);
