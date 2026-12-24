@@ -81,7 +81,19 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
     fprintf(stderr, "KEYMASTER 0x205/2: transport=%d out=%zu status=%d off=%d len=%d\n",
             sret, out, st, off, len);
 
-    if (!sret && st == -10020) {
+    for (int a = 0; a < 2; a++) {
+        uint32_t pre[2] = { 0x210, (uint32_t)a };
+        memset(resp, 0, 4096); out = 0;
+        sret = km_send(km, pre, 8, resp, 4096, &out);
+        int32_t ps = (!sret && out >= 12) ? le32(resp) : -1;
+        int32_t poff = (!sret && out >= 12) ? le32(resp + 4) : 0;
+        int32_t plen = (!sret && out >= 12) ? le32(resp + 8) : 0;
+        fprintf(stderr, "KEYMASTER 0x210/%d: transport=%d out=%zu status=%d off=%d len=%d\n",
+                a, sret, out, ps, poff, plen);
+    }
+
+    sret = 0;
+    if (st == -10020) {
         uint32_t *g = (uint32_t *)req;
         g[0] = 0x220e; g[1] = 4;
         memset(resp, 0, 4096); out = 0;
