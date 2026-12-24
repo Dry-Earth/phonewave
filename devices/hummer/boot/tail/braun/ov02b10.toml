@@ -1,7 +1,13 @@
 # OnePlus Ace 5 Pro (hummer) macro: OmniVision OV02B10, fixed focus.
 # Colour is the module's stock tuning (com.qti.tuned.hummerMicro.bin).
 
-role = "auxiliary"
+role = "macro"
+# The sensor is mounted upside down relative to the main camera; the kernel
+# reports a 90 degree clockwise turn, so correct 270 clockwise (90 CCW).
+rotation = 90
+# Shown by the camera app as its own lens button; the app needs a zoom value
+# for rear cameras beyond the main camera's 1x/2x buttons.
+zoom = 2.5
 
 # Stock AWB reference points (blackbody and daylight); "High CCT" stores no
 # temperature, 10000 K is assumed.

@@ -55,7 +55,8 @@ pub enum Role {
     Main,
     Ultrawide,
     Telephoto,
-    /// Depth, macro or monochrome: not a camera to show on its own.
+    Macro,
+    /// Depth or monochrome: not a camera to show on its own.
     Auxiliary,
 }
 
@@ -65,6 +66,7 @@ impl Role {
             Role::Main => "main",
             Role::Ultrawide => "ultrawide",
             Role::Telephoto => "telephoto",
+            Role::Macro => "macro",
             Role::Auxiliary => "auxiliary",
         }
     }
@@ -406,9 +408,10 @@ pub fn discover() -> Discovery {
         _ if camera.facing == Facing::Front => 1,
         Some(Role::Ultrawide) => 2,
         Some(Role::Telephoto) => 3,
-        Some(Role::Auxiliary) => 4,
-        _ if camera.facing == Facing::Back => 5,
-        _ => 6,
+        Some(Role::Macro) => 4,
+        Some(Role::Auxiliary) => 5,
+        _ if camera.facing == Facing::Back => 6,
+        _ => 7,
     });
     Discovery { cameras, skipped }
 }
