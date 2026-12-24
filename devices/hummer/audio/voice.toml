@@ -1,0 +1,41 @@
+# OnePlus Ace 5 Pro's voice call profile,
+# qcom/sm8750/OnePlus Ace 5 Pro-voice.bin: what services/audio/voicegen asks
+# of the stock ACDB, and the host-side settings it adds. The kernel's q6apm
+# voice session runs the result.
+
+# The stock odm partition's calibration (Hummer_20251217_V16).
+acdb = "stock-extracted/odm/etc/acdbdata/acdb_cal.acdb"
+firmware = "qcom/sm8750/OnePlus Ace 5 Pro-voice.bin"
+vsid = 0x11C05000  # VOICEMMODE1
+
+[rx]
+port = "SECONDARY_MI2S_RX"
+keys = [
+  [0xA1000000, 0xA1000010],  # STREAMRX: VOICE_CALL_RX
+  [0xA2000000, 0xA2000004],  # DEVICERX: HANDSET, the earpiece
+  [0xAC000000, 0xAC000005],  # DEVICEPP_RX: VOICE_DEFAULT
+  [0xAF000000, 0xAF000001],  # STREAMPP_RX: DEFAULT
+  [0xB3000000, 0xB3000001],  # VSID: DEFAULT
+]
+# Media format converters set to what the endpoint plays.
+converters = [0x465b, 0x41dd]
+# Secondary MI2S, SIA9177 amplifiers: 48 kHz, 24 bit, two channels, as the
+# kernel's backend link runs it (sc8280xp fixes SECONDARY_MI2S_RX to
+# S24_LE). LPAIF, secondary interface, data line SD1, word select from the
+# DSP.
+endpoint = 0x42f2
+format = [48000, 24, 2]
+i2s = [0, 1, 2, 1]
+
+[tx]
+port = "TX_CODEC_DMA_TX_3"
+keys = [
+  [0xB1000000, 0xB1000007],  # STREAMTX: VOICE_CALL_TX
+  [0xA3000000, 0xA3000004],  # DEVICETX: HANDSETMIC
+  [0xAD000000, 0xAD000009],  # DEVICEPP_TX: VOICE_FLUENCE_ENDFIRE
+  [0xB3000000, 0xB3000001],  # VSID: DEFAULT
+]
+# TX_CODEC_DMA_TX_3, the WCD9395 microphones: LPAIF_RXTX, TX3.
+endpoint = 0x43af
+format = [48000, 16]
+codec_dma = [1, 4]

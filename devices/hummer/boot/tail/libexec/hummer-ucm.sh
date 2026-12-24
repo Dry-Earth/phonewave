@@ -17,7 +17,8 @@ for d in /usr/lib/modules/*/ucm2; do
 		[ -n "$name" ] || continue
 		[ "$name" = "OnePlus Ace 5 Pro" ] && continue
 		ln -sfn "OnePlus Ace 5 Pro" "/usr/share/alsa/ucm2/Qualcomm/sm8750/$name"
-		sed "s#/Qualcomm/sm8750/OnePlus Ace 5 Pro/HiFi.conf#/Qualcomm/sm8750/$name/HiFi.conf#" \
+		sed -e "s#/Qualcomm/sm8750/OnePlus Ace 5 Pro/HiFi.conf#/Qualcomm/sm8750/$name/HiFi.conf#" \
+			-e "s#/Qualcomm/sm8750/OnePlus Ace 5 Pro/VoiceCall.conf#/Qualcomm/sm8750/$name/VoiceCall.conf#" \
 			"/usr/share/alsa/ucm2/conf.d/sm8750/OnePlus Ace 5 Pro.conf" \
 			> "/usr/share/alsa/ucm2/conf.d/sm8750/$name.conf"
 	done
