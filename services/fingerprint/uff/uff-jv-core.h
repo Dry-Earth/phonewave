@@ -100,6 +100,19 @@ static int jv_map(const char *path, char *out, size_t n, int *readonly)
         *readonly = 0;
         return 0;
     }
+    static const char grp[] = "/denial-fingerprint/uff";
+    if (!strcmp(path, grp)) {
+        if (snprintf(out, n, JV_STATE_DIR "/fingerprint") >= (int)n) { errno = ENAMETOOLONG; return -1; }
+        *readonly = 0;
+        return 0;
+    }
+    if (!strncmp(path, grp, sizeof(grp) - 1) && path[sizeof(grp) - 1] == '/') {
+        name = path + sizeof(grp);
+        if (!*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) { errno = EACCES; return -1; }
+        if (snprintf(out, n, JV_STATE_DIR "/fingerprint/%s", name) >= (int)n) { errno = ENAMETOOLONG; return -1; }
+        *readonly = 0;
+        return 0;
+    }
     if (!strncmp(path, fp, sizeof(fp) - 1)) {
         name = path + sizeof(fp) - 1;
         if (!strcmp(name, "fingerprint_cali.bin") || !strcmp(name, "fp_cali_serial_number.txt")) {
