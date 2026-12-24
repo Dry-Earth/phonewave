@@ -129,6 +129,27 @@ static void probe_km(struct qcomtee_object *loader, const char *km_path)
                 q[0], sret, out, is);
     }
     {
+        struct qcomtee_object *mem = NULL;
+        unsigned char *inbuf = calloc(1, 40944), *outbuf = calloc(1, 40944), upd[16] = {0};
+        uint32_t spu_req[4] = { 0x20d, 0, 0, 20480 }, offset = 4, arch = 1;
+        if (!qcomtee_memory_object_alloc(20480, probe_root, &mem)) {
+            struct qcomtee_param sp[] = {
+                input(spu_req, sizeof(spu_req)), input(inbuf, 40944),
+                input(&offset, 4), input(&arch, 4),
+                output(upd, sizeof(upd)), output(outbuf, 40944),
+                object_in(mem), object_in(NULL), object_in(NULL), object_in(NULL)
+            };
+            int sr = invoke(km, "keymaster64 sendRequest", 0, sp, 10);
+            fprintf(stderr, "KEYMASTER 0x20d memory-object: transport=%d status=%d\n",
+                    sr, (!sr && outbuf) ? le32(outbuf) : -1);
+            qcomtee_memory_object_release(mem);
+        } else {
+            fprintf(stderr, "KEYMASTER 0x20d: memory object alloc failed\n");
+        }
+        free(inbuf); free(outbuf);
+    }
+
+    {
         static const unsigned char clockreq[] = { 0xad, 0xde, 0, 0, 0x82, 0x18, 0x61, 0x81, 0 };
         unsigned char clockrsp[32768];
         size_t clocklen = sizeof(clockrsp);
