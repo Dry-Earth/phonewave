@@ -480,12 +480,23 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
     if (invoke(app, "UFF sendRequest", 0, args, 10)) goto out;
     if (args[5].ubuf.size < 20) goto out;
     memcpy(packet, mapping, size);
-    if (packet[0] == 2 && (packet[1] == 2005 || packet[1] == 2006 || packet[1] == 2004 || packet[1] == 2003 || packet[1] == 2008 || packet[1] == 2102)) {
+    if (packet[0] == 2 && (packet[1] == 2005 || packet[1] == 2006 || packet[1] == 2004 || packet[1] == 2003 || packet[1] == 2008 || packet[1] == 2102 || packet[1] == 2009 || packet[1] == 2010 || packet[1] == 2018)) {
         fprintf(stderr, "JV cmd=%u rsp:", packet[1]);
         for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", rsp[i]);
         fprintf(stderr, "\nJV cmd=%u data:", packet[1]);
         for (int i = 0; i < 48; i++) fprintf(stderr, " %08x", packet[i]);
         fprintf(stderr, "\n");
+        fprintf(stderr, "JV cmd=%u map:", packet[1]);
+        int shown = 0;
+        for (int i = 0; i < 1024 && shown < 64; i++) {
+            uint32_t v = ((uint32_t *)mapping)[i];
+            if (v) { fprintf(stderr, " %x=%08x", i * 4, v); shown++; }
+        }
+        fprintf(stderr, "\nJV cmd=%u args: req_out:", packet[1]);
+        for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", req_out[i]);
+        fprintf(stderr, " req:");
+        for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", req[i]);
+        fprintf(stderr, " offs=%u,%u,%u,%u is64=%u\n", offsets[0], offsets[1], offsets[2], offsets[3], is64);
     }
     if (packet[0] == 2) {
         int32_t qres = (int32_t)rsp[4];
