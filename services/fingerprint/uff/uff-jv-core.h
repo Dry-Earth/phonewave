@@ -1,4 +1,4 @@
-﻿/* SPDX-License-Identifier: LGPL-2.1-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Native OnePlus UFF transport for hummer's JIIOV stack (uff_spi + uff_jv).
  * The QC TEE owns SPI; the TA's persist files are mapped into a private
  * root-owned directory, with factory calibration served read-only. */
@@ -148,7 +148,6 @@ static int jv_fd(struct jv_files *f, int handle)
 static int jv_open(struct jv_files *f, const char *path, int flags)
 {
     char host[256]; int ro = 0;
-    fprintf(stderr, "JV FS open path=\"%s\" flags=%#x\n", path, flags);
     if (jv_map(path, host, sizeof(host), &ro)) return -1;
     int acc = flags & O_ACCMODE;
     if ((flags & ~(O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND | O_EXCL | O_NONBLOCK)) ||
@@ -212,7 +211,6 @@ static int jv_fs_dispatch(struct jv_files *f, void *memory)
         tz_file_lstat_rsp_t *out = memory;
         result_offset = offsetof(tz_file_lstat_rsp_t, ret);
         char host[256]; int ro = 0; struct stat st;
-        fprintf(stderr, "JV FS lstat path=\"%s\"\n", r->path);
         if (!jv_map(r->path, host, sizeof(host), &ro) && !(ret = lstat(host, &st))) {
             out->buf.st_mode = st.st_mode; out->buf.st_nlink = st.st_nlink;
             out->buf.st_size = st.st_size; out->buf.st_blksize = st.st_blksize;
@@ -243,7 +241,6 @@ static int jv_fs_dispatch(struct jv_files *f, void *memory)
             ((const tz_file_remove_req_t *)request)->pathname :
             ((const tz_file_unlink_req_t *)request)->pathname;
         char host[256]; int ro = 0;
-        fprintf(stderr, "JV FS unlink path=\"%s\"\n", pathname);
         if (!jv_map(pathname, host, sizeof(host), &ro)) {
             if (ro) errno = EROFS; else ret = unlink(host);
         }
@@ -252,7 +249,6 @@ static int jv_fs_dispatch(struct jv_files *f, void *memory)
     case TZ_FS_MSG_CMD_FILE_RENAME: {
         const tz_file_rename_req_t *r = (void *)request;
         char from[256], to[256]; int ro1 = 0, ro2 = 0;
-        fprintf(stderr, "JV FS rename \"%s\" -> \"%s\"\n", r->oldfilename, r->newfilename);
         if (!jv_map(r->oldfilename, from, sizeof(from), &ro1) &&
             !jv_map(r->newfilename, to, sizeof(to), &ro2)) {
             if (ro1 || ro2) errno = EROFS; else ret = rename(from, to);
@@ -262,7 +258,6 @@ static int jv_fs_dispatch(struct jv_files *f, void *memory)
     case TZ_FS_MSG_CMD_FILE_MKDIR: {
         const tz_file_mkdir_req_t *r = (void *)request;
         char host[256]; int ro = 0;
-        fprintf(stderr, "JV FS mkdir path=\"%s\"\n", r->pathname);
         if (!jv_map(r->pathname, host, sizeof(host), &ro)) {
             if (ro) errno = EROFS; else ret = mkdir(host, 0700);
         }
@@ -293,8 +288,6 @@ static int jv_gp_dispatch(struct jv_files *f, void *memory)
     if (is_write) {
         const tz_gpfile_write_req_t *w = memory;
         char host[256]; int ro = 0, error = 0; uint32_t written = 0;
-        fprintf(stderr, "JV GP write cmd=%#x path=\"%s\" offset=%d count=%u backup=%u\n",
-                cmd, w->pathname, w->offset, w->count, w->backup);
         if (jv_gp_map(w->pathname, host, sizeof(host), &ro)) error = errno;
         else if (ro) error = EROFS;
         else {
@@ -329,8 +322,6 @@ static int jv_gp_dispatch(struct jv_files *f, void *memory)
     if (req.cmd_id == 0 || req.cmd_id == TZ_GPFS_MSG_CMD_DATA_FILE_READ ||
         req.cmd_id == TZ_GPFS_MSG_CMD_PERSIST_FILE_READ) {
         char host[256]; int ro = 0, fd = -1;
-        fprintf(stderr, "JV GP read cmd=%#x path=\"%s\" offset=%d count=%u\n",
-                req.cmd_id, req.pathname, req.offset, req.count);
         if (req.count > GPFILE_SERVICE_BUF_LEN - 0x0c || req.offset < 0) { out->err = EINVAL; return 0; }
         if (jv_gp_map(req.pathname, host, sizeof(host), &ro)) { out->err = errno; return 0; }
         fd = open(host, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
@@ -524,32 +515,6 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
     if (args[5].ubuf.size < 20) goto out;
     memcpy(packet, mapping, size);
     if (packet[0] == 2) {
-        fprintf(stderr, "JV cmd=%u rsp:", packet[1]);
-        for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", rsp[i]);
-        fprintf(stderr, "\nJV cmd=%u data:", packet[1]);
-        for (int i = 0; i < 48; i++) fprintf(stderr, " %08x", packet[i]);
-        fprintf(stderr, "\n");
-        fprintf(stderr, "JV cmd=%u map:", packet[1]);
-        int shown = 0;
-        for (int i = 0; i < 1024 && shown < 64; i++) {
-            uint32_t v = ((uint32_t *)mapping)[i];
-            if (v) { fprintf(stderr, " %x=%08x", i * 4, v); shown++; }
-        }
-        fprintf(stderr, "\nJV cmd=%u args: req_out:", packet[1]);
-        for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", req_out[i]);
-        fprintf(stderr, " req:");
-        for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", req[i]);
-        fprintf(stderr, " offs=%u,%u,%u,%u is64=%u\n", offsets[0], offsets[1], offsets[2], offsets[3], is64);
-        fprintf(stderr, "JV cmd=%u ubufs: a0=%p s0=%zu a1=%p s1=%zu a4=%p s4=%zu a5=%p s5=%zu rsp=%p\n",
-                packet[1], args[0].ubuf.addr, args[0].ubuf.size, args[1].ubuf.addr, args[1].ubuf.size,
-                args[4].ubuf.addr, args[4].ubuf.size, args[5].ubuf.addr, args[5].ubuf.size, (void *)rsp);
-        if (args[5].ubuf.addr && args[5].ubuf.addr != (void *)rsp) {
-            fprintf(stderr, "JV cmd=%u a5data:", packet[1]);
-            for (int i = 0; i < 32; i++) fprintf(stderr, " %08x", ((uint32_t *)args[5].ubuf.addr)[i]);
-            fprintf(stderr, "\n");
-        }
-    }
-    if (packet[0] == 2) {
         int32_t qres = (int32_t)rsp[4];
         if (qres != 0 && qres != 0x65) ret = qres ? qres : (int32_t)packet[2];
         else ret = (int32_t)packet[2];
@@ -631,12 +596,12 @@ static int jv_set_hmac_key(struct qcomtee_object *root, struct qcomtee_object *a
         memset(resp, 0, 4096); out = 0;
         sret = jv_km64_send(km, req, qlen, resp, 4096, &out);
         int32_t is = (!sret && out >= 12) ? jv_le32(resp) : -1;
-        fprintf(stderr, "keymaster64 init 0x%x ret=%d status=%d\n", q[0], sret, is);
+        if (sret || is) fprintf(stderr, "keymaster64 init 0x%x ret=%d status=%d\n", q[0], sret, is);
     }
     sret = jv_km64_send(km, getreq, 8, resp, 4096, &out);
     km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
     if (!sret) { off = jv_le32(resp + 4); len = jv_le32(resp + 8); }
-    fprintf(stderr, "keymaster64 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n", sret, out, km_status, off, len);
+    if (sret || km_status) fprintf(stderr, "keymaster64 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n", sret, out, km_status, off, len);
     if (!sret && km_status != 0) {
         uint32_t *g = (uint32_t *)req;
         memset(req, 0, 4096); g[0] = 0x220e; g[1] = 4;
@@ -687,7 +652,7 @@ static int jv_set_hmac_key(struct qcomtee_object *root, struct qcomtee_object *a
                     km_status = (!sret && out >= 12) ? jv_le32(resp) : -1;
                     off = (!sret && out >= 12) ? jv_le32(resp + 4) : 0;
                     len = (!sret && out >= 12) ? jv_le32(resp + 8) : 0;
-                    fprintf(stderr, "keymaster64 retry 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n",
+                    if (sret || km_status) fprintf(stderr, "keymaster64 retry 0x205/2 ret=%d out=%zu status=%d off=%d len=%d\n",
                             sret, out, km_status, off, len);
                     if (!sret && km_status == 0 && len > 0) break;
                 }
