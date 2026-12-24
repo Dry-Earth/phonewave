@@ -477,7 +477,9 @@ static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
     uint64_t us = (uint64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
     memcpy((char *)packet + 0x10, &us, 8);
-    if (packet[0] == 2 && packet[1] < 2100 && packet[1] >= 1000) req[0] = 0xf000 + (uint32_t)size;
+    const char *frame = getenv("JV_FRAME");
+    int plain = frame && !strcmp(frame, "plain");
+    if (!plain && packet[0] == 2 && packet[1] < 2100 && packet[1] >= 1000) req[0] = 0xf000 + (uint32_t)size;
     else req[0] = (uint32_t)size;
     packet[6] = (uint32_t)size; packet[7] = 0;
     memset(mapping, 0, allocation); memcpy(mapping, packet, size);
@@ -730,16 +732,17 @@ static int prepare_sensor(struct qcomtee_object *root, struct qcomtee_object *ap
     memcpy((char *)config + 0x50, panel, strlen(panel) + 1);
     memcpy((char *)config + 0x70, uff_sensor_name, strlen(uff_sensor_name) + 1);
     memcpy((char *)config + 0x90, extra, strlen(extra) + 1);
-    if (uff_command(root, app, config, sizeof(config))) { fprintf(stderr, "INIT_TA_CONFIG failed\n"); return -1; }
+    int dbg = getenv("JV_DEBUG") != NULL;
+    if (uff_command(root, app, config, sizeof(config))) { fprintf(stderr, "INIT_TA_CONFIG failed\n"); if (!dbg) return -1; }
     uint32_t init[0x1c0 / 4] = { 2, 0x7d0 };
-    if (uff_command(root, app, init, sizeof(init))) { fprintf(stderr, "FPCORE INIT failed\n"); return -1; }
+    if (uff_command(root, app, init, sizeof(init))) { fprintf(stderr, "FPCORE INIT failed\n"); if (!dbg) return -1; }
     struct stat st;
     const char *norm = JV_STATE_DIR "/data/jv_normalized_calibration.bin";
     if (stat(norm, &st)) {
         fprintf(stderr, "importing factory calibration\n");
-        if (jv_load_calibration(root, app)) { fprintf(stderr, "calibration import failed\n"); return -1; }
+        if (jv_load_calibration(root, app)) { fprintf(stderr, "calibration import failed\n"); if (!dbg) return -1; }
         uint32_t init2[0x1c0 / 4] = { 2, 0x7d0 };
-        if (uff_command(root, app, init2, sizeof(init2))) { fprintf(stderr, "FPCORE REINIT failed\n"); return -1; }
+        if (uff_command(root, app, init2, sizeof(init2))) { fprintf(stderr, "FPCORE REINIT failed\n"); if (!dbg) return -1; }
     }
     if (jv_set_hmac_key(root, app)) fprintf(stderr, "HMAC key setup failed (continuing)\n");
     return 0;
