@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LGPL-2.1-or-later */
+﻿/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Native OnePlus UFF transport for hummer's JIIOV stack (uff_spi + uff_jv).
  * The QC TEE owns SPI; the TA's persist files are mapped into a private
  * root-owned directory, with factory calibration served read-only. */
@@ -485,7 +485,7 @@ out:
     return ret;
 }
 
-/* One shared-buffer command. Returns the TA status (0 success). */
+/* One shared-buffer command. Returns the TA status (0 success). Plain length framing. */
 static int uff_command(struct qcomtee_object *root, struct qcomtee_object *app,
                        uint32_t *packet, size_t size)
 {
@@ -856,3 +856,4 @@ out:
     return ret;
 }
 #endif
+
