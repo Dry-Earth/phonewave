@@ -94,7 +94,9 @@ static int jv_map(const char *path, char *out, size_t n, int *readonly)
     if (!strncmp(path, data, sizeof(data) - 1)) {
         name = path + sizeof(data) - 1;
         if (!*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) { errno = EACCES; return -1; }
-        if (snprintf(out, n, JV_STATE_DIR "/data/%s", name) >= (int)n) { errno = ENAMETOOLONG; return -1; }
+        if (access("/run/persist/data", F_OK) == 0) {
+            if (snprintf(out, n, "/run/persist/data/%s", name) >= (int)n) { errno = ENAMETOOLONG; return -1; }
+        } else if (snprintf(out, n, JV_STATE_DIR "/data/%s", name) >= (int)n) { errno = ENAMETOOLONG; return -1; }
         *readonly = 0;
         return 0;
     }
@@ -365,17 +367,11 @@ static int jv_storage_start(struct jv_files *f, struct qcomtee_object *root, str
             fprintf(stderr, "unsafe state dir %s\n", dirs[i]); return -1;
         }
     }
-    /* goodix-secure-storage owns the TEE's global storage listeners while it
-     * runs (needed by KeyMint/Gatekeeper for encryption); its callbacks also
-     * serve this TA, so do not fight it for the same listener IDs. */
-    if (access("/run/goodix-secure-storage", F_OK) == 0) {
-        fprintf(stderr, "using external TEE storage listener\n");
-        return 0;
-    }
     uint32_t id = 87;
     struct qcomtee_param args[] = { input(&id, 4), object_out() };
     if (invoke(env, "open IRegisterListenerCBO", 0, args, 2)) return -1;
     f->registration = args[1].object;
+    int registered = 0;
     for (int i = 0; i < 2; i++) {
         struct jv_listener *l = calloc(1, sizeof(*l));
         if (!l) return -1;
@@ -391,10 +387,23 @@ static int jv_storage_start(struct jv_files *f, struct qcomtee_object *root, str
         int ret = qcomtee_object_invoke(f->registration, 0, reg, 3, &result);
         if (ret || result) {
             if (ret) qcomtee_object_refs_dec(&l->callback);
+            /* goodix-secure-storage owns the GPFS listener (0x7000) while
+             * encryption needs it. Keep our own file-service listener (0xa)
+             * for the TA's calibration/fingerprint database files. */
+            if (i == 1 && access("/run/goodix-secure-storage/gpfs", F_OK) == 0) {
+                fprintf(stderr, "GPFS listener %#x served by goodix-secure-storage\n", l->id);
+                break;
+            }
             fprintf(stderr, "register listener %#x failed (ret=%d result=%u)\n", l->id, ret, result);
             return -1;
         }
         f->listeners[i] = l;
+        registered++;
+    }
+    if (!registered) {
+        qcomtee_object_refs_dec(&f->registration);
+        f->registration = NULL;
+        return 0;
     }
     if (pthread_create(&f->worker, NULL, jv_listener_worker, root)) return -1;
     f->started = 1;
