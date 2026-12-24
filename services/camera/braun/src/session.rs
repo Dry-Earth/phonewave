@@ -18,6 +18,7 @@ use crate::gpu::Gpu;
 use crate::isp::{self, Exposure, Rendering, Tone};
 use crate::photo::{self, Group};
 use crate::proto::{self, Reply, Request, Shared};
+use crate::torch::Torch;
 
 /// Frames the sensor takes to apply new exposure controls, plus one.
 const SETTLE: usize = 3;
@@ -130,6 +131,7 @@ pub fn start(socket: OwnedFd) -> std::io::Result<()> {
         id: SESSIONS.fetch_add(1, Ordering::Relaxed),
         socket: Arc::new(socket),
         zoom: 1.0,
+        torch: Torch::new(),
     };
     std::thread::Builder::new()
         .name(format!("session {}", session.id))
@@ -181,6 +183,7 @@ struct Session {
     id: u64,
     socket: Arc<OwnedFd>,
     zoom: f32,
+    torch: Torch,
 }
 
 /// Sends `reply` on `socket`; a client that left hears nothing.
@@ -189,6 +192,12 @@ fn tell(socket: &OwnedFd, reply: &Reply) {
 }
 
 impl Session {
+    fn set_torch(&mut self, level: u8) {
+        if let Err(error) = self.torch.set(level) {
+            eprintln!("braun: session {}: torch: {error}", self.id);
+        }
+    }
+
     /// The client's next request, or `None` once it has left. Without
     /// `wait`, `Ok(None)` when it has said nothing.
     fn next(&self, wait: bool) -> Result<Option<(Request, Vec<OwnedFd>)>, ()> {
@@ -221,16 +230,19 @@ impl Session {
                     Ok(Stop::Close) => {}
                     Ok(Stop::Gone) => return,
                     Err(error) => {
+                        self.set_torch(0);
                         eprintln!("braun: session {}: {error}", self.id);
                         tell(&self.socket, &Reply::Failed(0, error));
                     }
                 },
                 Request::Zoom(zoom) => self.zoom = zoom,
+                Request::Torch(level) => self.set_torch(level),
                 Request::Shoot(shot, _) => tell(
                     &self.socket,
                     &Reply::Failed(shot, "no camera is open".into()),
                 ),
-                Request::Close | Request::Focus(..) | Request::Release(_) => {}
+                Request::Close => self.set_torch(0),
+                Request::Focus(..) | Request::Release(_) => {}
             }
         }
     }
@@ -314,8 +326,12 @@ impl Session {
                 match request {
                     Request::Open(next) if next != id => return Ok(Stop::Open(next)),
                     Request::Open(_) => {}
-                    Request::Close => return Ok(Stop::Close),
+                    Request::Close => {
+                        self.set_torch(0);
+                        return Ok(Stop::Close);
+                    }
                     Request::Zoom(zoom) => self.zoom = zoom,
+                    Request::Torch(level) => self.set_torch(level),
                     Request::Focus(x, y) => {
                         if let Some(lens) = &camera.lens {
                             sweep = Some(Sweep::coarse(x, y, lens));

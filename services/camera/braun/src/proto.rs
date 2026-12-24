@@ -26,6 +26,8 @@ pub enum Request {
     Shoot(u32, Option<(u32, u32)>),
     /// The client has read the frame in this slot.
     Release(u32),
+    /// Set the rear torch brightness: 0 off, otherwise the LED level.
+    Torch(u8),
 }
 
 /// What braun says.
@@ -112,6 +114,10 @@ impl Request {
                 out.push(6);
                 out.extend_from_slice(&slot.to_le_bytes());
             }
+            Request::Torch(level) => {
+                out.push(7);
+                out.push(*level);
+            }
         }
         out
     }
@@ -133,6 +139,7 @@ impl Request {
                 )
             }
             6 => Request::Release(reader.u32()?),
+            7 => Request::Torch(reader.take::<1>()?[0]),
             _ => return None,
         })
     }
@@ -454,6 +461,8 @@ mod tests {
             Request::Shoot(7, None),
             Request::Shoot(8, Some((1440, 1080))),
             Request::Release(2),
+            Request::Torch(0),
+            Request::Torch(96),
         ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }
