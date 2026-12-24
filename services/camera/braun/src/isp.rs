@@ -1212,7 +1212,7 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
         .zones
         .iter()
         .zip(&stats.counts)
-        .filter(|(_, &count)| count > 0)
+        .filter(|(_, count)| **count > 0)
         .map(|(zone, &count)| zone[1] / count as f64)
         .fold(0.0f64, f64::max);
     if brightest <= 0.0 {
