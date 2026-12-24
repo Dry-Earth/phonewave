@@ -369,8 +369,6 @@ static int jv_storage_start(struct jv_files *f, struct qcomtee_object *root, str
     struct qcomtee_param args[] = { input(&id, 4), object_out() };
     if (invoke(env, "open IRegisterListenerCBO", 0, args, 2)) return -1;
     f->registration = args[1].object;
-    if (pthread_create(&f->worker, NULL, jv_listener_worker, root)) return -1;
-    f->started = 1;
     for (int i = 0; i < 2; i++) {
         struct jv_listener *l = calloc(1, sizeof(*l));
         if (!l) return -1;
@@ -378,16 +376,30 @@ static int jv_storage_start(struct jv_files *f, struct qcomtee_object *root, str
         l->id = i ? GPFILE_SERVICE_ID : FILE_SERVICE_ID;
         l->size = i ? GPFILE_SERVICE_BUF_LEN : FILE_SERVICE_BUF_LEN;
         if (qcomtee_object_cb_init(&l->callback, &jv_listener_ops, root)) return -1;
-        f->listeners[i] = l;
         if (qcomtee_memory_object_alloc(l->size, root, &l->memory)) return -1;
         memset(qcomtee_memory_object_addr(l->memory), 0, l->size);
         qcomtee_object_refs_inc(&l->callback);
         struct qcomtee_param reg[] = { input(&l->id, 4), object_in(&l->callback), object_in(l->memory) };
         qcomtee_result_t result = UINT32_MAX;
         int ret = qcomtee_object_invoke(f->registration, 0, reg, 3, &result);
-        if (ret) qcomtee_object_refs_dec(&l->callback);
-        if (ret || result) { fprintf(stderr, "register listener %#x failed\n", l->id); return -1; }
+        if (ret || result) {
+            if (ret) qcomtee_object_refs_dec(&l->callback);
+            fprintf(stderr, "register listener %#x failed (ret=%d result=%u)\n", l->id, ret, result);
+            if (i == 0) {
+                /* A system-wide secure-storage daemon (goodix-secure-storage)
+                 * already owns the TEE's GPFS listener; its callbacks serve
+                 * this TA too, so use it instead of registering our own. */
+                fprintf(stderr, "using external TEE storage listener\n");
+                qcomtee_object_refs_dec(&f->registration);
+                f->registration = NULL;
+                return 0;
+            }
+            return -1;
+        }
+        f->listeners[i] = l;
     }
+    if (pthread_create(&f->worker, NULL, jv_listener_worker, root)) return -1;
+    f->started = 1;
     return 0;
 }
 static void jv_storage_stop(struct jv_files *f)
