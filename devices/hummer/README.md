@@ -58,6 +58,10 @@ and the `oneplus,hummer-aa590` panel driver).
 - `systemd/system/fprintd.service.d/60-hummer-persist.conf`: lets the JIIOV
   file-service listener write calibration state back under
   `/run/persist/data` inside fprintd's sandbox.
+- `libexec/dmail`, `libexec/dmailctl`: dmail built with the hummer VoLTE SMS
+  over IMS fixes (phonewave `49a90c0`). `hummer-dmail-overrides.service`
+  installs them to `/usr/bin` before dmail starts, so a package update cannot
+  replace them with versions without those fixes.
 - `systemd/system/dmail.service.d/20-hummer-reload.conf`: dmail has no
   SIGHUP handler; the encryption reload after PIN would kill it. Reload now
   sends SIGTERM and the unit restarts dmail with the message store open.

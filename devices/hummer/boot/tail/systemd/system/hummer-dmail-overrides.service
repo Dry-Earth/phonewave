@@ -1,0 +1,11 @@
+[Unit]
+Description=Install hummer's dmail and dmailctl from the boot tail
+ConditionPathExists=/usr/lib/modules/%v/libexec/dmail
+DefaultDependencies=no
+After=local-fs.target
+Before=dmail.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/install -Dm755 /usr/lib/modules/%v/libexec/dmail /usr/bin/dmail
+ExecStart=/usr/bin/install -Dm755 /usr/lib/modules/%v/libexec/dmailctl /usr/bin/dmailctl
