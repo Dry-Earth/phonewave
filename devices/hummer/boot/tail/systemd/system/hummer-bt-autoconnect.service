@@ -1,0 +1,13 @@
+[Unit]
+Description=Reconnect paired Bluetooth audio devices
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/modules/%v/libexec/hummer-bt-autoconnect
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

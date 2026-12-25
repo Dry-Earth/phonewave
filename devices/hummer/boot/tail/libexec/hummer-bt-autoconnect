@@ -1,0 +1,18 @@
+#!/bin/sh
+# Reconnect paired Bluetooth audio devices when Bluetooth or the device comes up.
+# BlueZ does not auto-connect classic audio devices on its own.
+set -u
+while :; do
+  if bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
+    bluetoothctl devices 2>/dev/null | while read -r tag mac name; do
+      [ "$tag" = "Device" ] || continue
+      info=$(bluetoothctl info "$mac" 2>/dev/null)
+      echo "$info" | grep -q 'Paired: yes' || continue
+      echo "$info" | grep -qE 'Icon: audio' || continue
+      echo "$info" | grep -q 'Connected: yes' && continue
+      echo "$info" | grep -q 'Blocked: yes' && continue
+      timeout 12 bluetoothctl connect "$mac" >/dev/null 2>&1 || true
+    done
+  fi
+  sleep 15
+done

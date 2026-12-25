@@ -65,6 +65,11 @@ and the `oneplus,hummer-aa590` panel driver).
 - `systemd/system/dmail.service.d/20-hummer-reload.conf`: dmail has no
   SIGHUP handler; the encryption reload after PIN would kill it. Reload now
   sends SIGTERM and the unit restarts dmail with the message store open.
+- `libexec/hummer-bt-autoconnect` + `hummer-bt-autoconnect.service`: BlueZ
+  does not reconnect classic Bluetooth audio devices by itself. The service
+  loops over paired audio devices and connects the ones that are not
+  connected, so paired earbuds come back after rebooting the phone or
+  powering the earbuds on.
 - `libexec/hummer-modem-feature-map` + `hummer-modem-feature-map.service`:
   copies the `<Feature>` XML record from `oplusreserve1` into the kernel's
   `/sys/devices/platform/project-info/feature_map` before dmail starts the
