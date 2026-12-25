@@ -1,0 +1,11 @@
+[Unit]
+Description=Write hummer's modem feature map before the modem starts
+ConditionPathExists=/dev/disk/by-partlabel/oplusreserve1
+ConditionPathExists=/sys/devices/platform/project-info/feature_map
+DefaultDependencies=no
+After=local-fs.target
+Before=dmail.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/modules/%v/libexec/hummer-modem-feature-map

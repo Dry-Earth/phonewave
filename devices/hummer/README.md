@@ -58,6 +58,11 @@ and the `oneplus,hummer-aa590` panel driver).
 - `systemd/system/fprintd.service.d/60-hummer-persist.conf`: lets the JIIOV
   file-service listener write calibration state back under
   `/run/persist/data` inside fprintd's sandbox.
+- `libexec/hummer-modem-feature-map` + `hummer-modem-feature-map.service`:
+  copies the `<Feature>` XML record from `oplusreserve1` into the kernel's
+  `/sys/devices/platform/project-info/feature_map` before dmail starts the
+  modem. The SM8750 modem needs this record, together with rmtfs's OnePlus
+  board block, to report its IMEIs.
 
 ## Wi-Fi
 

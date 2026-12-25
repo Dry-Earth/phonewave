@@ -1,0 +1,20 @@
+#!/bin/sh
+# Copy OnePlus's modem <Feature> record from oplusreserve1 into the SMEM
+# feature map before dmail starts the modem. Without it the SM8750 modem
+# comes up without its IMEIs.
+set -eu
+
+part=/dev/disk/by-partlabel/oplusreserve1
+map=/sys/devices/platform/project-info/feature_map
+[ -e "$part" ] && [ -e "$map" ] || exit 0
+
+pos=$(grep -abo '<Feature>' "$part" | head -n 1 | cut -d: -f1)
+end=$(grep -abo '</Feature>' "$part" | head -n 1 | cut -d: -f1)
+[ -n "$pos" ] && [ -n "$end" ] || exit 0
+
+# The XML declaration starts 39 bytes before <Feature>.
+start=$((pos - 39))
+count=$((end + 10 - start))
+dd if="$part" of=/run/hummer-feature-map.xml bs=1 skip="$start" count="$count" status=none
+cat /run/hummer-feature-map.xml > "$map"
+rm -f /run/hummer-feature-map.xml
