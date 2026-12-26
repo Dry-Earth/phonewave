@@ -12,9 +12,9 @@
 //! frame into a small queue and drops it when the encoder has not kept up,
 //! so recording never stalls the preview.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
@@ -32,6 +32,11 @@ pub const DEFAULT_BITRATE_KBPS: u32 = 12_000;
 const QUEUE: usize = 3;
 /// How long a stop waits for ffmpeg to write the end of the file.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Where ffmpeg writes the MP4 before it is copied to the client's file:
+/// a disk-backed temporary directory when there is one, so long recordings
+/// do not sit in RAM.
+const TEMP_DIRS: [&str; 2] = ["/var/tmp", "/tmp"];
+static NEXT_RECORDING: AtomicU64 = AtomicU64::new(1);
 
 /// What a recording asks for, after zero fields took the defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +116,10 @@ pub struct Recorder {
     tx: Option<SyncSender<Vec<u8>>>,
     writer: Option<JoinHandle<()>>,
     errors: Option<JoinHandle<String>>,
+    /// The client's file, where the finished MP4 is copied.
     output: File,
+    /// The temporary file ffmpeg writes while recording.
+    path: PathBuf,
     frames: Arc<AtomicU64>,
     input_bytes: usize,
     settings: Settings,
@@ -125,22 +133,16 @@ impl Recorder {
         settings: Settings,
         input_w: usize,
         input_h: usize,
-        file: File,
+        output: File,
     ) -> Result<Self, String> {
         let in_w = (input_w & !1).max(2);
         let in_h = (input_h & !1).max(2);
-        // ffmpeg opens the file by this descriptor as /proc/self/fd/N, so
-        // the descriptor has to survive exec. `dup` clears FD_CLOEXEC.
-        // SAFETY: `file` is a live descriptor this process owns.
-        let fd = unsafe { libc::dup(file.as_raw_fd()) };
-        if fd < 0 {
-            return Err(format!(
-                "recording file: {}",
-                io::Error::last_os_error()
-            ));
-        }
-        // SAFETY: `dup` returned a new descriptor this process owns.
-        let output = unsafe { File::from_raw_fd(fd) };
+        // ffmpeg cannot reopen the client's descriptor (the permission
+        // check on /proc/self/fd is against braun's user, not the client's
+        // open file), so it encodes into a temporary file braun owns and
+        // `finish` copies that into the client's file.
+        let (path, temp) = create_temp()?;
+        drop(temp);
         let (cx, cy, cw, ch) = crop(in_w, in_h, settings.width, settings.height);
         let filter = format!(
             "crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=fast_bilinear,format=nv12",
@@ -184,7 +186,7 @@ impl Recorder {
             "cfr",
             "-f",
             "mp4",
-            &format!("/proc/self/fd/{fd}"),
+            path.to_str().unwrap_or_default(),
         ]);
         command
             .stdin(Stdio::piped())
@@ -195,10 +197,12 @@ impl Recorder {
             .map_err(|error| format!("ffmpeg: {error}"))?;
         let Some(mut stdin) = child.stdin.take() else {
             let _ = child.kill();
+            let _ = std::fs::remove_file(&path);
             return Err("ffmpeg has no input pipe".into());
         };
         let Some(mut stderr) = child.stderr.take() else {
             let _ = child.kill();
+            let _ = std::fs::remove_file(&path);
             return Err("ffmpeg has no error pipe".into());
         };
         let errors = std::thread::Builder::new()
@@ -223,6 +227,7 @@ impl Recorder {
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = std::fs::remove_file(&path);
                 return Err(format!("recording thread: {error}"));
             }
         };
@@ -232,6 +237,7 @@ impl Recorder {
             writer: Some(writer),
             errors: Some(errors),
             output,
+            path,
             frames: Arc::new(AtomicU64::new(0)),
             input_bytes: in_w * in_h * 4,
             settings,
@@ -293,7 +299,6 @@ impl Recorder {
             .and_then(|errors| errors.join().ok())
             .unwrap_or_default();
         let frames = self.frames.load(Ordering::Relaxed);
-        let bytes = self.output.metadata().map(|meta| meta.len()).unwrap_or(0);
         let reason = || {
             let text = errors.trim();
             if text.is_empty() {
@@ -302,10 +307,26 @@ impl Recorder {
                 format!("ffmpeg: {text}")
             }
         };
-        match status {
-            Some(status) if status.success() => Ok((frames, bytes)),
+        let result = match status {
+            Some(status) if status.success() => match File::open(&self.path) {
+                Ok(mut temp) => {
+                    // The client's descriptor is the one it sent, at offset
+                    // zero; writing goes through that descriptor without
+                    // reopening it.
+                    match io::copy(&mut temp, &mut self.output) {
+                        Ok(bytes) => {
+                            let _ = self.output.flush();
+                            Ok((frames, bytes))
+                        }
+                        Err(error) => Err(format!("recording file: {error}")),
+                    }
+                }
+                Err(error) => Err(format!("recording file: {error}")),
+            },
             Some(_) | None => Err(reason()),
-        }
+        };
+        let _ = std::fs::remove_file(&self.path);
+        result
     }
 
     fn wait_child(&mut self) -> Option<ExitStatus> {
@@ -325,6 +346,37 @@ impl Recorder {
             }
         }
     }
+}
+
+/// A new empty temporary file, preferring the first directory that works.
+fn create_temp() -> Result<(PathBuf, File), String> {
+    let mut last_error = None;
+    for dir in TEMP_DIRS {
+        loop {
+            let path = PathBuf::from(format!(
+                "{dir}/braun-record-{}-{}.mp4",
+                std::process::id(),
+                NEXT_RECORDING.fetch_add(1, Ordering::Relaxed)
+            ));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => return Ok((path, file)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    last_error = Some(error);
+                    break;
+                }
+            }
+        }
+    }
+    Err(format!(
+        "recording file: {}",
+        last_error.map_or_else(|| "no temporary directory".to_string(), |error| error.to_string())
+    ))
 }
 
 impl Drop for Recorder {
