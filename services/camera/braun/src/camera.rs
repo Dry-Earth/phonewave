@@ -539,7 +539,9 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         Pipeline::QcomCamss
     };
 
-    let line_us = (format.width as f32 + hblank as f32) / pixel_rate as f32 * 1e6;
+    let line_us = sensor_profile.line_us.unwrap_or_else(|| {
+        (format.width as f32 + hblank as f32) / pixel_rate as f32 * 1e6
+    });
     let vblank_now = v4l2::value(&sensor, cid::VBLANK)
         .ok()
         .map_or(0, |value| value.max(0) as u32);

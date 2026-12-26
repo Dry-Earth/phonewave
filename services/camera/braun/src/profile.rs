@@ -30,6 +30,9 @@ pub struct SensorProfile {
     pub analogue_gain: Option<GainModel>,
     /// The most analogue gain auto exposure uses.
     pub max_gain: Option<f32>,
+    /// Overrides the line time (microseconds) the kernel's pixel rate and
+    /// blanking imply, where the driver's timing does not match the sensor.
+    pub line_us: Option<f32>,
 }
 
 /// gain = (m0 x code + c0) / (m1 x code + c1), as SMIA sensors describe it:
