@@ -159,12 +159,16 @@ pub struct LocusPoint {
     pub bg: f32,
 }
 
-/// A colour correction matrix from a light of `ct` kelvin on.
+/// A colour correction matrix from a light of `ct` kelvin on, optionally
+/// only for a stock lux-index band (the tuned table keys its matrices by
+/// both lux index and colour temperature).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ccm {
     pub ct: f32,
     pub m: [f32; 9],
+    #[serde(default)]
+    pub lux: Option<[f32; 2]>,
 }
 
 /// Lens shading grid nodes across and down the sensor.
@@ -177,6 +181,7 @@ pub const SHADING_NODES: usize = SHADING_COLUMNS * SHADING_ROWS;
 pub struct Shading {
     pub ct: f32,
     pub gains: [[f32; SHADING_NODES]; 3],
+    pub lux: Option<[f32; 2]>,
 }
 
 pub struct Colour {
@@ -199,6 +204,7 @@ impl Colour {
             ccms: vec![Ccm {
                 ct: 5000.0,
                 m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                lux: None,
             }],
             shading: Vec::new(),
         }

@@ -534,7 +534,8 @@ impl Session {
             } else {
                 exposure_stable = exposure_stable.saturating_add(1);
             }
-            isp::balance(&stats, &mut rendering, &camera.colour, sensitivity);
+            let lux = isp::lux_index(exposure.total(&camera));
+            isp::balance(&stats, &mut rendering, &camera.colour, sensitivity, lux);
             if exposure_stable >= SETTLED_FRAMES
                 && let Some(active) = &mut sweep
                 && let Some(best) =

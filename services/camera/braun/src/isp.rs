@@ -151,31 +151,85 @@ impl Rendering {
         let ct = SHOWN_CT;
         Self {
             wb: [2.0, 1.0, 1.6],
-            ccm: look(ccm_at(colour, ct)),
+            ccm: look(ccm_at(colour, ct, 500.0)),
             light: ct,
             ct,
-            shading: shading_at(colour, ct, 1.0),
+            shading: shading_at(colour, ct, 1.0, 500.0),
         }
     }
 }
 
+/// Which stock lux-index band a light is in, from the camera's total
+/// exposure (microseconds x analogue gain x digital gain). The stock tables
+/// are keyed in lux-index bands such as 1..180, 230..340, 485..900.
+pub fn lux_index(total: f32) -> f32 {
+    if total >= 2_000_000.0 {
+        100.0
+    } else if total >= 1_200_000.0 {
+        200.0
+    } else if total >= 700_000.0 {
+        290.0
+    } else if total >= 300_000.0 {
+        390.0
+    } else if total >= 100_000.0 {
+        460.0
+    } else {
+        650.0
+    }
+}
+
+fn pick_band<T>(items: &[T], lux: Option<[f32; 2]>, index: impl Fn(&T) -> Option<[f32; 2]>) -> Vec<usize> {
+    let containing: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| index(item).is_none_or(|[lo, hi]| lux >= lo && lux <= hi))
+        .map(|(i, _)| i)
+        .collect();
+    if !containing.is_empty() {
+        return containing;
+    }
+    // On a gap between stock bands choose the nearest band instead of
+    // mixing every band together.
+    let mut best = f32::MAX;
+    let mut picked = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if let Some([lo, hi]) = index(item) {
+            let distance = if lux < lo { lo - lux } else if lux > hi { lux - hi } else { 0.0 };
+            if distance < best - 1e-6 {
+                best = distance;
+                picked.clear();
+                picked.push(i);
+            } else if (distance - best).abs() <= 1e-6 {
+                picked.push(i);
+            }
+        }
+    }
+    if picked.is_empty() { (0..items.len()).collect() } else { picked }
+}
+
 /// The lens shading gains of `colour` under a light of `light` kelvin at
 /// total sensitivity `sensitivity` (analogue times digital gain): the tuned
-/// maps interpolated in mired, dimmed as the sensor is pushed into low light.
-fn shading_at(colour: &Colour, light: f32, sensitivity: f32) -> [[f32; 3]; SHADING_NODES] {
-    let maps = &colour.shading;
-    if maps.is_empty() {
+/// maps for `lux` interpolated in mired, dimmed as the sensor is pushed into
+/// low light.
+fn shading_at(colour: &Colour, light: f32, sensitivity: f32, lux: f32) -> [[f32; 3]; SHADING_NODES] {
+    let all = &colour.shading;
+    if all.is_empty() {
         return [[1.0; 3]; SHADING_NODES];
     }
-    let upper = maps
-        .iter()
-        .position(|map| map.ct >= light)
-        .unwrap_or(maps.len() - 1)
-        .max(1)
-        .min(maps.len() - 1);
+    let indices = pick_band(all, Some(lux), |map| map.lux);
+    let mut maps: Vec<&crate::camera::Shading> = indices.into_iter().map(|i| &all[i]).collect();
+    maps.sort_by(|a, b| a.ct.total_cmp(&b.ct));
+    let upper = if maps.len() == 1 {
+        0
+    } else {
+        maps.iter()
+            .position(|map| map.ct >= light)
+            .unwrap_or(maps.len() - 1)
+            .clamp(1, maps.len() - 1)
+    };
     let lower = upper.saturating_sub(1);
-    let (a, b) = (&maps[lower], &maps[upper]);
-    let t = if lower == upper {
+    let (a, b) = (maps[lower], maps[upper]);
+    let t = if lower == upper || (b.ct - a.ct).abs() < 1e-6 {
         0.0
     } else {
         ((1e6 / light - 1e6 / a.ct) / (1e6 / b.ct - 1e6 / a.ct)).clamp(0.0, 1.0)
@@ -1239,8 +1293,8 @@ pub fn meter(stats: &Stats, current: Exposure, camera: &Camera) -> Option<Exposu
 
 /// Moves `rendering` toward the white balance `stats` show.
 /// Also sets the lens shading for that light at digital gain `digital`.
-pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensitivity: f32) {
-    rendering.shading = shading_at(colour, rendering.light, sensitivity);
+pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensitivity: f32, lux: f32) {
+    rendering.shading = shading_at(colour, rendering.light, sensitivity, lux);
     let brightest = stats
         .zones
         .iter()
@@ -1321,7 +1375,7 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
     rendering.ct = shown_ct(rendering.light);
     let (rg, bg) = locus_at(colour, rendering.ct);
     rendering.wb = [1.0 / rg, 1.0, 1.0 / bg];
-    rendering.ccm = look(ccm_at(colour, rendering.ct));
+    rendering.ccm = look(ccm_at(colour, rendering.ct, lux));
 }
 
 /// The light a scene lit by `light` kelvin is shown as: itself when it is
@@ -1369,18 +1423,27 @@ fn project(colour: &Colour, rg: &mut f32, bg: &mut f32) -> (f32, f32) {
     (best.3, best.0)
 }
 
-/// The colour matrix for a light of `ct` kelvin, interpolated between the
-/// tuned ones.
-pub fn ccm_at(colour: &Colour, ct: f32) -> [f32; 9] {
-    let ccms = &colour.ccms;
+/// The colour matrix for a light of `ct` kelvin in lux band `lux`,
+/// interpolated between the tuned ones for that band.
+pub fn ccm_at(colour: &Colour, ct: f32, lux: f32) -> [f32; 9] {
+    let all = &colour.ccms;
+    if all.is_empty() {
+        return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    }
+    let indices = pick_band(all, Some(lux), |ccm| ccm.lux);
+    let mut ccms: Vec<&crate::camera::Ccm> = indices.into_iter().map(|i| &all[i]).collect();
+    ccms.sort_by(|a, b| a.ct.total_cmp(&b.ct));
+    if ccms.len() == 1 {
+        return ccms[0].m;
+    }
     let Some(upper) = ccms.iter().position(|ccm| ccm.ct >= ct) else {
         return ccms[ccms.len() - 1].m;
     };
     if upper == 0 {
         return ccms[0].m;
     }
-    let (a, b) = (&ccms[upper - 1], &ccms[upper]);
-    let t = (ct - a.ct) / (b.ct - a.ct);
+    let (a, b) = (ccms[upper - 1], ccms[upper]);
+    let t = ((ct - a.ct) / (b.ct - a.ct)).clamp(0.0, 1.0);
     std::array::from_fn(|index| a.m[index] + (b.m[index] - a.m[index]) * t)
 }
 

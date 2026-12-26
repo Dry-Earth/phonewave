@@ -84,6 +84,8 @@ pub struct ShadingMap {
     pub red: Vec<f32>,
     pub green: Vec<f32>,
     pub blue: Vec<f32>,
+    #[serde(default)]
+    pub lux: Option<[f32; 2]>,
 }
 
 fn load<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
@@ -128,11 +130,22 @@ impl Calibration {
             let cts: Vec<f32> = cts.collect();
             cts.windows(2).all(|pair| pair[0] < pair[1])
         };
-        if !warm_to_cool(&mut self.locus.iter().map(|point| point.ct))
-            || !warm_to_cool(&mut self.ccm.iter().map(|ccm| ccm.ct))
-            || !warm_to_cool(&mut self.shading.iter().map(|map| map.ct))
+        if !warm_to_cool(&mut self.locus.iter().map(|point| point.ct)) {
+            return Err("locus goes warm to cool".into());
+        }
+        // CCM and shading may have stock lux-index bands, so entries of
+        // different bands repeat CT values. Each band must still run warm to
+        // cool, which is checked when selecting it; here only sanity-check.
+        if self
+            .ccm
+            .iter()
+            .any(|ccm| !ccm.ct.is_finite() || ccm.ct <= 0.0 || ccm.m.iter().any(|v| !v.is_finite()))
+            || self
+                .shading
+                .iter()
+                .any(|map| !map.ct.is_finite() || map.ct <= 0.0)
         {
-            return Err("locus, ccm and shading go warm to cool".into());
+            return Err("ccm/shading have invalid values".into());
         }
         if self.locus.len() == 1 {
             return Err("a locus needs two points or none".into());
@@ -155,6 +168,7 @@ impl Calibration {
                     channel(&map.green)?,
                     channel(&map.blue)?,
                 ],
+                lux: map.lux,
             });
         }
         let untuned = Colour::untuned();
