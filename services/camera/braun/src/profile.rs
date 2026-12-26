@@ -15,7 +15,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::camera::{Ccm, Colour, Distortion, Finish, LocusPoint, Role, SHADING_NODES, Shading};
+use crate::camera::{Ccm, Colour, Distortion, Finish, LocusPoint, Look, Role, SHADING_NODES, Shading};
 
 pub const SENSORS: &str = "/usr/share/braun/sensors";
 pub const CALIBRATION: &str = "/etc/braun";
@@ -66,6 +66,8 @@ pub struct Calibration {
     pub shading: Vec<ShadingMap>,
     #[serde(default)]
     pub finish: Vec<Finish>,
+    #[serde(default)]
+    pub look: Vec<Look>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -184,6 +186,16 @@ impl Calibration {
         }
         let mut finish = self.finish.clone();
         finish.sort_by(|a, b| a.gain[0].total_cmp(&b.gain[0]));
+        if self
+            .look
+            .iter()
+            .any(|l| !l.ct.is_finite() || l.ct <= 0.0 || !l.sat.is_finite() || !l.hue.is_finite())
+        {
+            return Err("look has invalid values".into());
+        }
+        if self.look.windows(2).any(|w| w[0].ct >= w[1].ct) {
+            return Err("look temperatures must go warm to cool".into());
+        }
         let untuned = Colour::untuned();
         Ok(Colour {
             locus: self.locus.clone(),
@@ -194,6 +206,7 @@ impl Calibration {
             },
             shading,
             finish,
+            looks: self.look.clone(),
         })
     }
 

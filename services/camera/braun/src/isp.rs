@@ -151,7 +151,10 @@ impl Rendering {
         let ct = SHOWN_CT;
         Self {
             wb: [2.0, 1.0, 1.6],
-            ccm: look(ccm_at(colour, ct, 500.0)),
+            ccm: {
+                let (sat, hue) = look_at(colour, ct);
+                look(ccm_at(colour, ct, 500.0), sat, hue)
+            },
             light: ct,
             ct,
             shading: shading_at(colour, ct, 1.0, 500.0),
@@ -404,15 +407,39 @@ fn tone_curve(light: f32) -> f32 {
     y0 + (y1 - y0) * fraction
 }
 
-/// The colour look, learned with the curve: hue turned 4 degrees toward
-/// blue about the grey axis, after the sensor's matrix, saturation as it
-/// is. Linear, so it folds into the matrix.
+/// Generic look when a camera has no stock DNG hue/sat look: saturation
+/// 1.06 and hue turned -2 degrees about the grey axis. Per-camera `[[look]]`
+/// entries from the stock DNG ProfileHueSatMap statistics replace it.
 const LOOK_SATURATION: f32 = 1.06;
 const LOOK_HUE_DEGREES: f32 = -2.0;
 
-pub fn look(ccm: [f32; 9]) -> [f32; 9] {
+fn look_at(colour: &Colour, ct: f32) -> (f32, f32) {
+    let looks = &colour.looks;
+    if looks.is_empty() {
+        return (LOOK_SATURATION, LOOK_HUE_DEGREES);
+    }
+    let upper = looks
+        .iter()
+        .position(|l| l.ct >= ct)
+        .unwrap_or(looks.len() - 1)
+        .max(1)
+        .min(looks.len() - 1);
+    let lower = upper.saturating_sub(1);
+    let (a, b) = (&looks[lower], &looks[upper]);
+    let t = if lower == upper || (b.ct - a.ct).abs() < 1e-6 {
+        0.0
+    } else {
+        ((1e6 / ct - 1e6 / a.ct) / (1e6 / b.ct - 1e6 / a.ct)).clamp(0.0, 1.0)
+    };
+    (
+        a.sat + (b.sat - a.sat) * t,
+        a.hue + (b.hue - a.hue) * t,
+    )
+}
+
+pub fn look(ccm: [f32; 9], saturation: f32, hue_degrees: f32) -> [f32; 9] {
     let luma = [0.2126f32, 0.7152, 0.0722];
-    let (sin, cos) = LOOK_HUE_DEGREES.to_radians().sin_cos();
+    let (sin, cos) = hue_degrees.to_radians().sin_cos();
     let k = 1.0 / 3f32.sqrt();
     // Rodrigues: rotation about (1, 1, 1).
     let rotation = [
@@ -436,7 +463,7 @@ pub fn look(ccm: [f32; 9]) -> [f32; 9] {
                         * (if inner == column { 1.0 } else { 0.0 } - luma[column])
                 })
                 .sum();
-            matrix[row * 3 + column] = luma[column] + LOOK_SATURATION * chroma;
+            matrix[row * 3 + column] = luma[column] + saturation * chroma;
         }
     }
     let mut out = [0f32; 9];
@@ -1405,7 +1432,8 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
     rendering.ct = shown_ct(rendering.light);
     let (rg, bg) = locus_at(colour, rendering.ct);
     rendering.wb = [1.0 / rg, 1.0, 1.0 / bg];
-    rendering.ccm = look(ccm_at(colour, rendering.ct, lux));
+    let (sat, hue) = look_at(colour, rendering.ct);
+    rendering.ccm = look(ccm_at(colour, rendering.ct, lux), sat, hue);
 }
 
 /// The light a scene lit by `light` kelvin is shown as: itself when it is
