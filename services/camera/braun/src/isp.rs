@@ -193,7 +193,7 @@ fn pick_band<T>(items: &[T], lux: f32, index: impl Fn(&T) -> Option<[f32; 2]>) -
     let mut best = f32::MAX;
     let mut picked = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        if let Some([lo, hi]) = index(*item) {
+        if let Some([lo, hi]) = index(item) {
             let distance = if lux < lo { lo - lux } else if lux > hi { lux - hi } else { 0.0 };
             if distance < best - 1e-6 {
                 best = distance;
