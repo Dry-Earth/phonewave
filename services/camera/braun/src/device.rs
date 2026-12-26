@@ -355,8 +355,15 @@ impl Device {
     /// Sets the exposure in lines and the analogue gain, when its codes are
     /// known; the sensor takes them a few frames later.
     pub fn expose(&mut self, lines: u32, gain: f32) -> io::Result<()> {
+        // Add only the blanking the requested exposure needs, keeping the
+        // frame rate as high as the exposure allows; the old jump straight
+        // to maximum blanking made a preview longer than the default readout
+        // drop to a few frames a second.
         let want_vblank = if lines > self.camera.max_lines {
-            self.camera.vblank_max
+            self.camera
+                .vblank_default
+                .saturating_add(lines - self.camera.max_lines)
+                .min(self.camera.vblank_max)
         } else {
             self.camera.vblank_default
         };

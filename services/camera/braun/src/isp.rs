@@ -76,17 +76,18 @@ impl Exposure {
     /// The longest time first, then analogue gain, then digital gain, for
     /// `total` microseconds x gain.
     pub fn of(total: f32, camera: &Camera) -> Self {
-        Self::of_with_max(total, camera, camera.max_lines)
+        Self::of_with_max(total, camera, camera.max_lines_preview)
     }
 
     /// Manual exposure: fixed exposure time (microseconds) and analogue gain.
     pub fn manual(exposure_us: f32, gain: f32, camera: &Camera) -> Self {
         let min_time = camera.min_lines as f32 * camera.line_us;
-        let max_time = camera.max_lines as f32 * camera.line_us;
+        let max_lines = camera.max_lines_preview;
+        let max_time = max_lines as f32 * camera.line_us;
         let time = exposure_us.clamp(min_time, max_time);
         let step = camera.line_step.max(1);
         let lines = ((time / camera.line_us) as u32 / step * step)
-            .clamp(camera.min_lines, camera.max_lines);
+            .clamp(camera.min_lines, max_lines);
         let gain = camera.applied_gain(gain.clamp(1.0, camera.max_gain));
         Self {
             lines,

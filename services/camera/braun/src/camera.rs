@@ -266,6 +266,11 @@ pub struct Camera {
     pub line_us: f32,
     pub min_lines: u32,
     pub max_lines: u32,
+    /// Longest exposure the live preview may use. Longer integration costs
+    /// frame rate, so it is capped around 30 fps; the macro's short default
+    /// readout leaves the preview far below that cap, which left it stuck at
+    /// low light with maximum gain instead of a longer exposure.
+    pub max_lines_preview: u32,
     /// Vertical blanking at detection, its largest value, and the longest
     /// exposure a photo may use by raising it (slower readout, more light).
     pub vblank_default: u32,
@@ -546,6 +551,12 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
     let max_lines_still = max_lines
         .saturating_add(vblank_max.saturating_sub(vblank_now))
         .min(still_cap.max(max_lines));
+    let preview_cap = (33_000.0 / line_us).max(1.0) as u32;
+    let max_lines_preview = max_lines.max(
+        preview_cap
+            .min(max_lines.saturating_add(vblank_max.saturating_sub(vblank_now)))
+            .min(max_lines_still),
+    );
     Ok(Camera {
         id: model.clone(),
         name: model.to_uppercase(),
@@ -566,6 +577,7 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         line_us,
         min_lines: exposure.min.max(1) as u32,
         max_lines,
+        max_lines_preview,
         vblank_default: vblank_now,
         vblank_max,
         max_lines_still,
