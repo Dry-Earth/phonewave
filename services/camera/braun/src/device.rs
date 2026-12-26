@@ -22,6 +22,7 @@ const VIDEO: &str = "msm_vfe0_video0";
 /// lacks are off already.
 const CSIPHYS: u32 = 8;
 const CSIDS: u32 = 5;
+const VFES: u32 = 4;
 /// Buffers queued to the video node.
 const BUFFERS: u32 = 4;
 
@@ -83,11 +84,31 @@ impl Device {
         let sensor = graph.node(&camera.entity)?;
         let (video, pixelformat, min_stride, req_flags) = match &camera.pipeline {
             Pipeline::QcomCamss => {
+                // Clear every route a previous camera (or portraitd's dual
+                // capture) may have left enabled. A CSIPHY linked to another
+                // CSID, or a CSID still feeding another VFE, makes the new
+                // route fail with EBUSY when its source pad is already in use.
                 for index in 0..CSIPHYS {
-                    graph.link(&format!("msm_csiphy{index}"), 1, CSID, 0, false)?;
+                    for csid in 0..CSIDS {
+                        graph.link(
+                            &format!("msm_csiphy{index}"),
+                            1,
+                            &format!("msm_csid{csid}"),
+                            0,
+                            false,
+                        )?;
+                    }
                 }
-                for index in 1..CSIDS {
-                    graph.link(&format!("msm_csid{index}"), 1, RDI, 0, false)?;
+                for csid in 0..CSIDS {
+                    for vfe in 0..VFES {
+                        graph.link(
+                            &format!("msm_csid{csid}"),
+                            1,
+                            &format!("msm_vfe{vfe}_rdi0"),
+                            0,
+                            false,
+                        )?;
+                    }
                 }
                 graph.link(&camera.phy, 1, CSID, 0, true)?;
                 graph.link(CSID, 1, RDI, 0, true)?;
