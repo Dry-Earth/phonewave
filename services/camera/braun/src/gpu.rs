@@ -69,9 +69,6 @@ pub struct Gpu {
     descriptor_set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
-    tone_buffer: vk::Buffer,
-    tone_memory: vk::DeviceMemory,
-    tone_size: vk::DeviceSize,
     device_name: String,
 }
 
@@ -249,28 +246,6 @@ impl Gpu {
             let pipeline =
                 pipeline_res.map_err(|(_, err)| format!("create compute pipeline: {err}"))?[0];
 
-            // Upload immutable tone LUT once into a GPU-readable buffer.
-            let tone = Tone::new();
-            let tone_u32: Vec<u32> = tone.lut().iter().map(|&v| v as u32).collect();
-            let tone_bytes = (tone_u32.len() * size_of::<u32>()) as vk::DeviceSize;
-            let tone_buf = MappedBuffer::create(
-                &device,
-                &memory_properties,
-                tone_bytes,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                true,
-            )?;
-            // SAFETY: tone_buf is mapped for at least tone_bytes.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    tone_u32.as_ptr().cast::<u8>(),
-                    tone_buf.ptr,
-                    tone_bytes as usize,
-                );
-            }
-            tone_buf.flush(&device)?;
-            let (tone_buffer, tone_memory) = tone_buf.into_unmapped(&device);
-
             Ok(Self {
                 _entry: entry,
                 instance: instance.clone(),
@@ -282,9 +257,6 @@ impl Gpu {
                 descriptor_set_layout,
                 pipeline_layout,
                 pipeline,
-                tone_buffer,
-                tone_memory,
-                tone_size: tone_bytes,
                 device_name,
             })
         })();
@@ -311,6 +283,7 @@ impl Gpu {
     pub fn open_session(
         self: &Arc<Self>,
         camera: &Camera,
+        tone: &Tone,
         stride: usize,
         dmabufs: &[Option<(RawFd, usize)>],
         max_raw_bytes: usize,
@@ -318,6 +291,28 @@ impl Gpu {
         let out_bytes = isp::largest_preview(camera).max(4) as vk::DeviceSize;
         let stats_bytes = (STATS_U32S * size_of::<u32>()) as vk::DeviceSize;
         let params_bytes = size_of::<Params>() as vk::DeviceSize;
+
+        // Upload this camera's tone LUT (DNG curve or stock gamma152) into a
+        // GPU-readable buffer owned by the session.
+        let tone_u32: Vec<u32> = tone.lut().iter().map(|&v| v as u32).collect();
+        let tone_bytes = (tone_u32.len() * size_of::<u32>()) as vk::DeviceSize;
+        let tone_buf = MappedBuffer::create(
+            &self.device,
+            &self.memory_properties,
+            tone_bytes,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            true,
+        )?;
+        // SAFETY: tone_buf is mapped for at least tone_bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                tone_u32.as_ptr().cast::<u8>(),
+                tone_buf.ptr,
+                tone_bytes as usize,
+            );
+        }
+        tone_buf.flush(&self.device)?;
+        let (tone_buffer, tone_memory) = tone_buf.into_unmapped(&self.device);
 
         let out_buf = MappedBuffer::create(
             &self.device,
@@ -415,9 +410,9 @@ impl Gpu {
                 .offset(0)
                 .range(stats_buf.size)];
             let tone_info = [vk::DescriptorBufferInfo::default()
-                .buffer(self.tone_buffer)
+                .buffer(tone_buffer)
                 .offset(0)
-                .range(self.tone_size)];
+                .range(tone_bytes)];
             let params_info = [vk::DescriptorBufferInfo::default()
                 .buffer(params_buf.buffer)
                 .offset(0)
@@ -487,6 +482,8 @@ impl Gpu {
             gpu: Arc::clone(self),
             stride,
             raw_source,
+            tone_buffer,
+            tone_memory,
             out_buf,
             stats_buf,
             params_buf,
@@ -645,8 +642,6 @@ impl Drop for Gpu {
         // after waiting for device idle.
         unsafe {
             let _ = self.device.device_wait_idle();
-            self.device.destroy_buffer(self.tone_buffer, None);
-            self.device.free_memory(self.tone_memory, None);
             self.device.destroy_pipeline(self.pipeline, None);
             self.device
                 .destroy_pipeline_layout(self.pipeline_layout, None);
@@ -839,6 +834,8 @@ pub struct GpuSession {
     gpu: Arc<Gpu>,
     stride: usize,
     raw_source: RawSource,
+    tone_buffer: vk::Buffer,
+    tone_memory: vk::DeviceMemory,
     out_buf: MappedBuffer,
     stats_buf: MappedBuffer,
     params_buf: MappedBuffer,
@@ -1081,6 +1078,8 @@ impl Drop for GpuSession {
             device.destroy_fence(self.fence, None);
             device.destroy_command_pool(self.command_pool, None);
             device.destroy_descriptor_pool(self.descriptor_pool, None);
+            device.destroy_buffer(self.tone_buffer, None);
+            device.free_memory(self.tone_memory, None);
         }
         let raw = std::mem::replace(&mut self.raw_source, RawSource::PendingUpload);
         match raw {

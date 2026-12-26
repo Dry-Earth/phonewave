@@ -270,9 +270,11 @@ impl Session {
         let gpu = gpu();
         let gpu_dmabuf = gpu.as_ref().is_some_and(|gpu| gpu.supports_dmabuf());
         let mut device = Device::open(camera.clone(), gpu_dmabuf).map_err(failed)?;
+        let tone = Tone::for_camera(&camera);
         let mut gpu_session = gpu.as_ref().and_then(|gpu| {
             match gpu.open_session(
                 &camera,
+                &tone,
                 device.stride(),
                 &device.dmabufs(),
                 device.max_frame_bytes(),
@@ -314,7 +316,6 @@ impl Session {
         if proto::send(self.socket.as_fd(), &opened.encode(), &[shared.fd()]).is_err() {
             return Ok(Stop::Gone);
         }
-        let tone = Tone::new();
         let mut since_exposure = 0;
         let mut exposure_stable = 0u32;
         let mut sequence = 0u64;

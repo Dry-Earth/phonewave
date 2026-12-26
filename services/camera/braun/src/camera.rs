@@ -184,6 +184,14 @@ pub struct Shading {
     pub lux: Option<[f32; 2]>,
 }
 
+/// Stock 10-bit gamma LUT (257 samples, input linear code 0..1024 step 4,
+/// output 0..1023 display-encoded). Kept for per-camera tone replacement.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GammaCurve {
+    pub values: Vec<f32>,
+}
+
 /// Original Oplus CTEMPWB entry: white balance gains R/G and B/G by CCT.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,6 +239,8 @@ pub struct Colour {
     /// Stock CTEMPWB gains by CCT; when present, white balance uses these
     /// directly instead of inverting the locus.
     pub wb: Vec<WbGain>,
+    /// Stock gamma152 10-bit LUT, if present.
+    pub gamma: Option<Vec<f32>>,
 }
 
 impl Colour {
@@ -248,6 +258,7 @@ impl Colour {
             finish: Vec::new(),
             looks: Vec::new(),
             wb: Vec::new(),
+            gamma: None,
         }
     }
 }

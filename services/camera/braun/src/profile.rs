@@ -15,7 +15,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::camera::{Ccm, Colour, Distortion, Finish, LocusPoint, Look, Role, SHADING_NODES, Shading, WbGain};
+use crate::camera::{Ccm, Colour, Distortion, Finish, GammaCurve, LocusPoint, Look, Role, SHADING_NODES, Shading, WbGain};
 
 pub const SENSORS: &str = "/usr/share/braun/sensors";
 pub const CALIBRATION: &str = "/etc/braun";
@@ -70,6 +70,8 @@ pub struct Calibration {
     pub look: Vec<Look>,
     #[serde(default)]
     pub wb: Vec<WbGain>,
+    #[serde(default)]
+    pub gamma: Vec<GammaCurve>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -208,6 +210,13 @@ impl Calibration {
         if self.wb.windows(2).any(|w| w[0].ct >= w[1].ct) {
             return Err("wb temperatures must go warm to cool".into());
         }
+        if self.gamma.iter().any(|g| {
+            g.values.len() != 257
+                || g.values.iter().any(|v| !v.is_finite())
+                || g.values.windows(2).any(|w| w[1] < w[0])
+        }) {
+            return Err("gamma curve must be 257 monotonic finite samples".into());
+        }
         let untuned = Colour::untuned();
         Ok(Colour {
             locus: self.locus.clone(),
@@ -220,6 +229,7 @@ impl Calibration {
             finish,
             looks: self.look.clone(),
             wb: self.wb.clone(),
+            gamma: self.gamma.first().map(|g| g.values.clone()),
         })
     }
 

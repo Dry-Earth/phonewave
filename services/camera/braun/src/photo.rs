@@ -384,7 +384,7 @@ pub fn develop(
     let [wr, wg, wb] = rendering.wb;
     let m = rendering.ccm;
     let scale = base / (1023.0 - camera.black);
-    let tone = Tone::new();
+    let tone = Tone::for_camera(camera);
     let (out_width, out_height) = turned(width, height, camera.rotation);
     let mut pixels = vec![0u8; out_width * out_height * 3];
     for y in 0..height {

@@ -366,12 +366,36 @@ impl Default for Tone {
 
 impl Tone {
     pub fn new() -> Self {
+        Self::with_gamma(None)
+    }
+
+    /// The camera's tone: the stock 10-bit gamma152 LUT when calibrated,
+    /// otherwise the DNG tone curve + sRGB encoding.
+    pub fn for_camera(camera: &Camera) -> Self {
+        Self::with_gamma(camera.colour.gamma.as_deref())
+    }
+
+    /// `gamma` is the stock 257-sample 10-bit LUT: linear light 0..1 (sample
+    /// step 1/256) to display-encoded 0..1023. Scene light is scaled by
+    /// `TONE_INPUT_SCALE` into the LUT just as into the DNG curve, so the
+    /// metered exposure and white point stay where AE expects them.
+    pub fn with_gamma(gamma: Option<&[f32]>) -> Self {
         let mut lut = Vec::with_capacity(TONE_LUT_LEN);
         lut.push(0);
+        let gamma = gamma.filter(|g| g.len() == 257);
         for index in 1..TONE_LUT_LEN {
             let bits = TONE_BIT_BASE + ((index as u32) << TONE_BIT_SHIFT);
             let light = f32::from_bits(bits).min(TONE_RANGE);
-            lut.push((srgb(tone_curve(light)) * 255.0 + 0.5) as u8);
+            let code = if let Some(g) = gamma {
+                let position = (light * TONE_INPUT_SCALE).clamp(0.0, 1.0) * 256.0;
+                let i = (position.floor() as usize).min(255);
+                let t = position - i as f32;
+                let value = g[i] + (g[i + 1] - g[i]) * t;
+                (value / 1023.0 * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+            } else {
+                (srgb(tone_curve(light)) * 255.0 + 0.5) as u8
+            };
+            lut.push(code);
         }
         Self { lut }
     }
