@@ -178,11 +178,11 @@ pub fn lux_index(total: f32) -> f32 {
     }
 }
 
-fn pick_band<T>(items: &[T], lux: Option<[f32; 2]>, index: impl Fn(&T) -> Option<[f32; 2]>) -> Vec<usize> {
+fn pick_band<T>(items: &[T], lux: f32, index: impl Fn(&T) -> Option<[f32; 2]>) -> Vec<usize> {
     let containing: Vec<usize> = items
         .iter()
         .enumerate()
-        .filter(|(_, item)| index(item).is_none_or(|[lo, hi]| lux >= lo && lux <= hi))
+        .filter(|(_, item)| index(*item).is_none_or(|[lo, hi]| lux >= lo && lux <= hi))
         .map(|(i, _)| i)
         .collect();
     if !containing.is_empty() {
@@ -193,7 +193,7 @@ fn pick_band<T>(items: &[T], lux: Option<[f32; 2]>, index: impl Fn(&T) -> Option
     let mut best = f32::MAX;
     let mut picked = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        if let Some([lo, hi]) = index(item) {
+        if let Some([lo, hi]) = index(*item) {
             let distance = if lux < lo { lo - lux } else if lux > hi { lux - hi } else { 0.0 };
             if distance < best - 1e-6 {
                 best = distance;
@@ -216,7 +216,7 @@ fn shading_at(colour: &Colour, light: f32, sensitivity: f32, lux: f32) -> [[f32;
     if all.is_empty() {
         return [[1.0; 3]; SHADING_NODES];
     }
-    let indices = pick_band(all, Some(lux), |map| map.lux);
+    let indices = pick_band(all, lux, |map| map.lux);
     let mut maps: Vec<&crate::camera::Shading> = indices.into_iter().map(|i| &all[i]).collect();
     maps.sort_by(|a, b| a.ct.total_cmp(&b.ct));
     let upper = if maps.len() == 1 {
@@ -1430,7 +1430,7 @@ pub fn ccm_at(colour: &Colour, ct: f32, lux: f32) -> [f32; 9] {
     if all.is_empty() {
         return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     }
-    let indices = pick_band(all, Some(lux), |ccm| ccm.lux);
+    let indices = pick_band(all, lux, |ccm| ccm.lux);
     let mut ccms: Vec<&crate::camera::Ccm> = indices.into_iter().map(|i| &all[i]).collect();
     ccms.sort_by(|a, b| a.ct.total_cmp(&b.ct));
     if ccms.len() == 1 {
