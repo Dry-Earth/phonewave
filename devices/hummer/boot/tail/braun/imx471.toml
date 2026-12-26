@@ -660,26 +660,26 @@ denoise = 0.3
 
 [[finish]]
 gain = [2, 6]
-sharpen = 0.6754
-denoise = 0.4
-
-[[finish]]
-gain = [6, 12]
-sharpen = 0.611
+sharpen = 0.5638
 denoise = 0.5
 
 [[finish]]
-gain = [12, 24]
-sharpen = 0.5069
+gain = [6, 12]
+sharpen = 0.4677
 denoise = 0.6
 
 [[finish]]
-gain = [24, 48]
-sharpen = 0.4816
+gain = [12, 24]
+sharpen = 0.4444
 denoise = 0.7
 
 [[finish]]
-gain = [48, 128]
-sharpen = 0.4028
+gain = [24, 48]
+sharpen = 0.3717
 denoise = 0.8
+
+[[finish]]
+gain = [48, 128]
+sharpen = 0.2774
+denoise = 0.9
 
