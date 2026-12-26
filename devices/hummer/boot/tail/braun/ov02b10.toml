@@ -9,37 +9,37 @@ rotation = 90
 # for rear cameras beyond the main camera's 1x/2x buttons.
 zoom = 2.5
 
-# Stock AWB reference points (blackbody and daylight); "High CCT" stores no
-# temperature, 10000 K is assumed.
+# Stock AWB reference points scaled by an empirical 1.30 pre-gain for the
+# macro sensor (Oplus AWB pregain approximation; removes the magenta cast).
 [[locus]]
 ct = 2300.0
-rg = 1.0200
-bg = 0.3170
+rg = 1.3260
+bg = 0.4121
 
 [[locus]]
 ct = 2850.0
-rg = 0.8360
-bg = 0.3780
+rg = 1.0868
+bg = 0.4914
 
 [[locus]]
 ct = 5000.0
-rg = 0.5450
-bg = 0.5790
+rg = 0.7085
+bg = 0.7527
 
 [[locus]]
 ct = 6500.0
-rg = 0.4690
-bg = 0.6970
+rg = 0.6097
+bg = 0.9061
 
 [[locus]]
 ct = 7500.0
-rg = 0.4380
-bg = 0.7850
+rg = 0.5694
+bg = 1.0205
 
 [[locus]]
 ct = 10000.0
-rg = 0.2150
-bg = 1.2370
+rg = 0.2795
+bg = 1.6081
 
 # CCM table from stock com.qti.tuned cc13_ofe_v2 (lux-index band x CCT).
 [[ccm]]
