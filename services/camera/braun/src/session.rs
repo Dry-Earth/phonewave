@@ -287,7 +287,7 @@ impl Session {
                 }
             }
         });
-        let mut exposure = Exposure::of(20_000.0, &camera);
+        let mut exposure = Exposure::of_preview(20_000.0, &camera);
         let mut manual_exposure: Option<(f32, f32)> = None;
         device
             .expose(exposure.lines, exposure.gain)

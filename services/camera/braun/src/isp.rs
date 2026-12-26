@@ -74,8 +74,14 @@ impl Exposure {
     }
 
     /// The longest time first, then analogue gain, then digital gain, for
-    /// `total` microseconds x gain.
+    /// `total` microseconds x gain, within the sensor's default readout.
     pub fn of(total: f32, camera: &Camera) -> Self {
+        Self::of_with_max(total, camera, camera.max_lines)
+    }
+
+    /// Like `of`, but using the extra preview exposure allowance (a slow
+    /// readout the macro can afford in dim light).
+    pub fn of_preview(total: f32, camera: &Camera) -> Self {
         Self::of_with_max(total, camera, camera.max_lines_preview)
     }
 
@@ -1224,7 +1230,7 @@ pub fn meter(stats: &Stats, current: Exposure, camera: &Camera) -> Option<Exposu
         return None;
     }
     let factor = wanted.sqrt().clamp(1.0 / AE_STEP, AE_STEP);
-    let next = Exposure::of(current.total(camera) * factor, camera);
+    let next = Exposure::of_preview(current.total(camera) * factor, camera);
     let changed = next.lines != current.lines
         || (next.gain - current.gain).abs() > 0.01
         || (next.digital - current.digital).abs() > 0.01;
