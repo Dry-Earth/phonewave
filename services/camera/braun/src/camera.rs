@@ -184,6 +184,16 @@ pub struct Shading {
     pub lux: Option<[f32; 2]>,
 }
 
+/// Stock look (saturation scale and hue turn in degrees) at a colour
+/// temperature, approximating the DNG ProfileHueSatMap for that illuminant.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Look {
+    pub ct: f32,
+    pub sat: f32,
+    pub hue: f32,
+}
+
 /// Stock ASF/ANR finish hint for an analogue gain band: sharpening target
 /// (normalized stock ASF positive-gain average) and denoise floor (from the
 /// stock ANR threshold trend).
@@ -206,6 +216,9 @@ pub struct Colour {
     pub shading: Vec<Shading>,
     /// Stock ASF/ANR finish hints by analogue gain band.
     pub finish: Vec<Finish>,
+    /// Stock hue/saturation look by colour temperature; empty keeps the
+    /// generic look.
+    pub looks: Vec<Look>,
 }
 
 impl Colour {
@@ -221,6 +234,7 @@ impl Colour {
             }],
             shading: Vec::new(),
             finish: Vec::new(),
+            looks: Vec::new(),
         }
     }
 }

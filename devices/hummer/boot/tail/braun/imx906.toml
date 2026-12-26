@@ -739,6 +739,17 @@ blue = [
     1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000,
 ]
 
+# Look from stock DNG HueSatMap weighted averages (D28 / D65 illuminants).
+[[look]]
+ct = 2856
+sat = 1.156
+hue = -7.612
+
+[[look]]
+ct = 6500
+sat = 1.034
+hue = -0.693
+
 # Stock ASF352 positive-gain average (three mode branches averaged,
 # normalized by gain 1) as sharpen target; stock ANR142 threshold trend as
 # denoise floor, keyed by analogue gain band.
