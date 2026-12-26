@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::camera::{self, Camera, Lens};
 use crate::device::Device;
 use crate::gpu::Gpu;
+use crate::gyro::Stabilizer;
 use crate::isp::{self, Exposure, Rendering, Tone};
 use crate::photo::{self, Group};
 use crate::proto::{self, Reply, Request, Shared};
@@ -304,6 +305,9 @@ impl Session {
             .map(|lens| Sweep::coarse(af_roi.0, af_roi.1, lens));
         let mut focus = camera.lens.as_ref().map_or(0, |lens| lens.start);
         device.focus(focus).map_err(failed)?;
+        // EIS on the main camera: gyro-driven crop/shift for preview and video.
+        let mut stabilizer = matches!(camera.role, Some(camera::Role::Main))
+            .then(Stabilizer::start);
 
         let slot_bytes = isp::largest_preview(&camera);
         let mut shared = Shared::create(SLOTS * slot_bytes).map_err(failed)?;
@@ -530,6 +534,11 @@ impl Session {
                 (preview.bgra.as_mut_slice(), w, h, stats)
             };
             isp::undistort_preview(bgra, pw, ph, &camera, self.zoom);
+            if let Some(stabilizer) = &mut stabilizer
+                && let Some((dx, dy, roll, crop)) = stabilizer.update(pw, ph)
+            {
+                isp::stabilize_bgra(bgra, pw, ph, dx, dy, roll, crop);
+            }
             let sensitivity = (exposure.gain * exposure.digital).max(1.0);
             let (sharpen, denoise, noise) = isp::finish_strengths(&camera, sensitivity, exposure.gain);
             isp::finish_bgra(bgra, pw, ph, sharpen, denoise, noise);

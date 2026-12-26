@@ -766,6 +766,84 @@ fn undistort_pixels(
     });
 }
 
+/// Applies an EIS crop and sub-pixel shift/roll to an upright BGRA frame:
+/// samples from the centre `1 / crop` of the source, shifted by `(dx, dy)`
+/// output pixels and rotated by `roll` radians.
+pub fn stabilize_bgra(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    dx: f32,
+    dy: f32,
+    roll: f32,
+    crop: f32,
+) {
+    const CHANNELS: usize = 4;
+    if width < 3
+        || height < 3
+        || pixels.len() < width * height * CHANNELS
+        || !crop.is_finite()
+        || crop <= 1.0
+        || !dx.is_finite()
+        || !dy.is_finite()
+        || !roll.is_finite()
+    {
+        return;
+    }
+    let source = pixels[..width * height * CHANNELS].to_vec();
+    let source_bytes: &[u8] = &source;
+    let max_x = width - 1;
+    let max_y = height - 1;
+    let cx = (width as f32 - 1.0) * 0.5;
+    let cy = (height as f32 - 1.0) * 0.5;
+    let (sin, cos) = (-roll).sin_cos();
+    let inv_crop = 1.0 / crop;
+    let row_bytes = width * CHANNELS;
+    let threads = worker_threads(height);
+    let band = height.div_ceil(threads);
+    let pixels = &mut pixels[..height * row_bytes];
+    std::thread::scope(|scope| {
+        for (band_index, out) in pixels.chunks_mut(band * row_bytes).enumerate() {
+            let y_start = band_index * band;
+            let y_end = y_start + out.len() / row_bytes;
+            scope.spawn(move || {
+                for oy in y_start..y_end {
+                    let out_row = &mut out[(oy - y_start) * row_bytes..][..row_bytes];
+                    let y = oy as f32 - cy;
+                    for ox in 0..width {
+                        let x = ox as f32 - cx;
+                        let rx = cos * x - sin * y;
+                        let ry = sin * x + cos * y;
+                        let sx = (cx + (rx - dx) * inv_crop).clamp(0.0, max_x as f32);
+                        let sy = (cy + (ry - dy) * inv_crop).clamp(0.0, max_y as f32);
+                        let x0 = sx.floor() as usize;
+                        let y0 = sy.floor() as usize;
+                        let x1 = (x0 + 1).min(max_x);
+                        let y1 = (y0 + 1).min(max_y);
+                        let fx = sx - x0 as f32;
+                        let fy = sy - y0 as f32;
+                        let i00 = (y0 * width + x0) * CHANNELS;
+                        let i10 = (y0 * width + x1) * CHANNELS;
+                        let i01 = (y1 * width + x0) * CHANNELS;
+                        let i11 = (y1 * width + x1) * CHANNELS;
+                        let dest = &mut out_row[ox * CHANNELS..][..CHANNELS];
+                        for channel in 0..CHANNELS {
+                            let top = f32::from(source_bytes[i00 + channel]) * (1.0 - fx)
+                                + f32::from(source_bytes[i10 + channel]) * fx;
+                            let bottom = f32::from(source_bytes[i01 + channel]) * (1.0 - fx)
+                                + f32::from(source_bytes[i11 + channel]) * fx;
+                            dest[channel] = (top * (1.0 - fy) + bottom * fy)
+                                .round()
+                                .clamp(0.0, 255.0)
+                                as u8;
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// How many worker threads to split a preview frame's pixel work across.
 fn worker_threads(rows: usize) -> usize {
     std::thread::available_parallelism()
