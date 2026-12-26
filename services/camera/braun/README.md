@@ -177,6 +177,8 @@ message. `braun::client` speaks it; `braun::proto` has the encoding.
 | `Shoot(shot)` with a file, or a file, a raw file and a notes file | Take photo `shot` into the file |
 | `Shoot(shot)` with `width` and `height` after the shot, and a file | Take photo `shot` into the file at that size: the middle of the frame at its aspect ratio, scaled |
 | `Release(slot)` | The preview in `slot` is read |
+| `Record(codec, width, height, fps, bitrate_kbps)` with a file | Start recording an MP4 into the file: `0` h264 or `1` hevc, zero size/rate/bitrate for 1920x1080, 30 fps, 12 Mbps |
+| `RecordStop` | Finish the recording and complete the file |
 
 | Reply | Meaning |
 |---|---|
@@ -185,6 +187,17 @@ message. `braun::client` speaks it; `braun::proto` has the encoding.
 | `Captured(shot)` | The burst is in; the photo is developing |
 | `Saved(shot)` | The photo is written |
 | `Failed(shot, text)` | Photo `shot` failed; for 0, the camera did and is closed |
+| `Recording(width, height, fps, codec)` | Recording started |
+| `Recorded(frames, bytes)` | The recording is finished and the file complete |
+| `RecordFailed(text)` | Recording could not start or failed |
+
+Recording takes the same upright BGRA preview frames the client sees, crops
+them to the asked aspect, scales to the asked size and encodes them with the
+phone's V4L2 hardware encoder through `ffmpeg` (`h264_v4l2m2m` or
+`hevc_v4l2m2m`). The output is constant rate: when the preview runs slower
+than the recording rate, frames repeat so the video keeps its real duration.
+Zoom is fixed while recording. `braunctl record ID FILE [SECONDS]
+[WIDTHxHEIGHT] [h264|hevc]` records without an app.
 
 One camera streams at a time. The session that opens one last takes it,
 and the one streaming hears `Failed(0, "another app took the camera")`.
@@ -194,6 +207,7 @@ braunctl list
 braunctl cameras
 braunctl preview ov50e40 frame.ppm
 braunctl shot ov50e40 photo.jpg
+braunctl record imx906 clip.mp4 5 1920x1080 h264
 ```
 
 `list` finds the cameras itself, without the daemon; the others go through

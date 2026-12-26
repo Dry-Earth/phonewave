@@ -7,6 +7,37 @@
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
+/// A video codec the hardware encoder can record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+}
+
+impl VideoCodec {
+    pub fn name(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "h264",
+            VideoCodec::Hevc => "hevc",
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            VideoCodec::H264 => 0,
+            VideoCodec::Hevc => 1,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(VideoCodec::H264),
+            1 => Some(VideoCodec::Hevc),
+            _ => None,
+        }
+    }
+}
+
 /// What a client asks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -28,6 +59,17 @@ pub enum Request {
     Release(u32),
     /// Set the rear torch brightness: 0 off, otherwise the LED level.
     Torch(u8),
+    /// Start recording to the first descriptor as an MP4. A zero width,
+    /// height, frames per second or bitrate takes braun's default for it.
+    Record {
+        codec: VideoCodec,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+    },
+    /// Finish the recording: the file is complete when `Recorded` answers.
+    RecordStop,
 }
 
 /// What braun says.
@@ -56,6 +98,18 @@ pub enum Reply {
     Saved(u32),
     /// Photo `shot` failed, or, for 0, the camera did: it is closed.
     Failed(u32, String),
+    /// Recording started: `width` x `height` at `fps`, in `codec`.
+    Recording {
+        width: u32,
+        height: u32,
+        fps: u32,
+        codec: VideoCodec,
+    },
+    /// Recording finished, with `frames` given to the encoder and `bytes`
+    /// in the file.
+    Recorded { frames: u64, bytes: u64 },
+    /// Recording failed, or could not start.
+    RecordFailed(String),
 }
 
 /// The most descriptors beside one message.
@@ -118,6 +172,20 @@ impl Request {
                 out.push(7);
                 out.push(*level);
             }
+            Request::Record {
+                codec,
+                width,
+                height,
+                fps,
+                bitrate_kbps,
+            } => {
+                out.push(8);
+                out.push(codec.code());
+                for value in [width, height, fps, bitrate_kbps] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            Request::RecordStop => out.push(9),
         }
         out
     }
@@ -140,6 +208,14 @@ impl Request {
             }
             6 => Request::Release(reader.u32()?),
             7 => Request::Torch(reader.take::<1>()?[0]),
+            8 => Request::Record {
+                codec: VideoCodec::from_code(reader.take::<1>()?[0])?,
+                width: reader.u32()?,
+                height: reader.u32()?,
+                fps: reader.u32()?,
+                bitrate_kbps: reader.u32()?,
+            },
+            9 => Request::RecordStop,
             _ => return None,
         })
     }
@@ -193,6 +269,31 @@ impl Reply {
                 }
                 out.extend_from_slice(&text.as_bytes()[..end]);
             }
+            Reply::Recording {
+                width,
+                height,
+                fps,
+                codec,
+            } => {
+                out.push(6);
+                out.push(codec.code());
+                for value in [width, height, fps] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            Reply::Recorded { frames, bytes } => {
+                out.push(7);
+                out.extend_from_slice(&frames.to_le_bytes());
+                out.extend_from_slice(&bytes.to_le_bytes());
+            }
+            Reply::RecordFailed(text) => {
+                out.push(8);
+                let mut end = text.len().min(MAX_MESSAGE - 8);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.extend_from_slice(&text.as_bytes()[..end]);
+            }
         }
         out
     }
@@ -217,6 +318,17 @@ impl Reply {
             3 => Reply::Captured(reader.u32()?),
             4 => Reply::Saved(reader.u32()?),
             5 => Reply::Failed(reader.u32()?, reader.rest()),
+            6 => Reply::Recording {
+                codec: VideoCodec::from_code(reader.take::<1>()?[0])?,
+                width: reader.u32()?,
+                height: reader.u32()?,
+                fps: reader.u32()?,
+            },
+            7 => Reply::Recorded {
+                frames: reader.u64()?,
+                bytes: reader.u64()?,
+            },
+            8 => Reply::RecordFailed(reader.rest()),
             _ => return None,
         })
     }
@@ -449,7 +561,7 @@ impl Drop for Shared {
 mod tests {
     use std::os::fd::AsFd;
 
-    use super::{Reply, Request, Shared, pair, recv, send};
+    use super::{Reply, Request, Shared, VideoCodec, pair, recv, send};
 
     #[test]
     fn messages_round_trip() {
@@ -463,6 +575,21 @@ mod tests {
             Request::Release(2),
             Request::Torch(0),
             Request::Torch(96),
+            Request::Record {
+                codec: VideoCodec::H264,
+                width: 0,
+                height: 0,
+                fps: 0,
+                bitrate_kbps: 0,
+            },
+            Request::Record {
+                codec: VideoCodec::Hevc,
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                bitrate_kbps: 12000,
+            },
+            Request::RecordStop,
         ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }
@@ -483,6 +610,17 @@ mod tests {
             Reply::Captured(3),
             Reply::Saved(3),
             Reply::Failed(0, "OV50E40: no frame from the sensor".into()),
+            Reply::Recording {
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                codec: VideoCodec::H264,
+            },
+            Reply::Recorded {
+                frames: 101,
+                bytes: 4 << 20,
+            },
+            Reply::RecordFailed("ffmpeg: no such file".into()),
         ] {
             assert_eq!(Reply::decode(&reply.encode()), Some(reply));
         }

@@ -29,6 +29,8 @@ pub mod session;
 pub mod torch;
 #[cfg(feature = "service")]
 pub mod v4l2;
+#[cfg(feature = "service")]
+pub mod video;
 
 pub const NAME: &str = "org.braun";
 pub const PATH: &str = "/org/braun";
