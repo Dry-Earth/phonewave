@@ -932,6 +932,39 @@ blue = [
     1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000,
 ]
 
+# Stock ASF352 positive-gain average (three mode branches averaged,
+# normalized by gain 1) as sharpen target; stock ANR142 threshold trend as
+# denoise floor, keyed by analogue gain band.
+[[finish]]
+gain = [0.5, 2]
+sharpen = 0.6
+denoise = 0.3
+
+[[finish]]
+gain = [2, 6]
+sharpen = 0.6754
+denoise = 0.4
+
+[[finish]]
+gain = [6, 12]
+sharpen = 0.611
+denoise = 0.5
+
+[[finish]]
+gain = [12, 24]
+sharpen = 0.5069
+denoise = 0.6
+
+[[finish]]
+gain = [24, 48]
+sharpen = 0.4816
+denoise = 0.7
+
+[[finish]]
+gain = [48, 128]
+sharpen = 0.4028
+denoise = 0.8
+
 [distortion]
 fx = 1516.8992919921875
 fy = 1515.8887939453125
@@ -1013,4 +1046,5 @@ y = [
     0.775047, 0.773414, 0.789085, 0.801406, 0.787030, 0.813664, 0.807467, 0.849388, 0.827019, 0.821964, 0.823063, 0.826679,
     0.830862, 0.836147, 0.837668, 0.847288, 0.835212, 0.864919, 0.811025, 0.816851, 0.823151, 0.793326, 0.801264, 0.783281,
 ]
+
 

@@ -12,7 +12,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::camera::{self, Camera, Lens, Role};
+use crate::camera::{self, Camera, Lens};
 use crate::device::Device;
 use crate::gpu::Gpu;
 use crate::isp::{self, Exposure, Rendering, Tone};
@@ -501,8 +501,7 @@ impl Session {
             };
             isp::undistort_preview(bgra, pw, ph, &camera, self.zoom);
             let sensitivity = (exposure.gain * exposure.digital).max(1.0);
-            let macro_camera = camera.role == Some(Role::Macro);
-            let (sharpen, denoise, noise) = isp::finish_strengths(sensitivity, macro_camera);
+            let (sharpen, denoise, noise) = isp::finish_strengths(&camera, sensitivity, exposure.gain);
             isp::finish_bgra(bgra, pw, ph, sharpen, denoise, noise);
             let encoder_left = recorder.as_mut().is_some_and(|rec| rec.exited());
             if encoder_left {

@@ -650,3 +650,36 @@ blue = [
     2.602, 2.466, 2.343, 2.186, 2.007, 1.861, 1.753, 1.673, 1.633, 1.633, 1.670, 1.740, 1.851, 1.976, 2.101, 2.188, 2.337,
 ]
 
+# Stock ASF352 positive-gain average (three mode branches averaged,
+# normalized by gain 1) as sharpen target; stock ANR142 threshold trend as
+# denoise floor, keyed by analogue gain band.
+[[finish]]
+gain = [0.5, 2]
+sharpen = 0.6
+denoise = 0.3
+
+[[finish]]
+gain = [2, 6]
+sharpen = 0.6754
+denoise = 0.4
+
+[[finish]]
+gain = [6, 12]
+sharpen = 0.611
+denoise = 0.5
+
+[[finish]]
+gain = [12, 24]
+sharpen = 0.5069
+denoise = 0.6
+
+[[finish]]
+gain = [24, 48]
+sharpen = 0.4816
+denoise = 0.7
+
+[[finish]]
+gain = [48, 128]
+sharpen = 0.4028
+denoise = 0.8
+
