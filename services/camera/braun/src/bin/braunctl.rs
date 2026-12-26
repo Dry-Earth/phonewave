@@ -15,7 +15,8 @@ const USAGE: &str = "usage:
   braunctl preview ID FILE    one preview frame, as a PPM
   braunctl shot ID FILE       a photo, as a JPEG
   braunctl record ID FILE [SECONDS] [WIDTHxHEIGHT] [h264|hevc]
-                              a video, as an MP4 (5 s, 1920x1080, h264)
+                              a video, as an MP4 (5 s, h264, following the
+                              preview's orientation)
   braunctl torch on|off [LEVEL]  set the rear flash torch (LEVEL 1..255, default 96)";
 
 /// Frames to stream before a preview or a photo, so exposure, white

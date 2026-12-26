@@ -177,7 +177,7 @@ message. `braun::client` speaks it; `braun::proto` has the encoding.
 | `Shoot(shot)` with a file, or a file, a raw file and a notes file | Take photo `shot` into the file |
 | `Shoot(shot)` with `width` and `height` after the shot, and a file | Take photo `shot` into the file at that size: the middle of the frame at its aspect ratio, scaled |
 | `Release(slot)` | The preview in `slot` is read |
-| `Record(codec, width, height, fps, bitrate_kbps)` with a file | Start recording an MP4 into the file: `0` h264 or `1` hevc, zero size/rate/bitrate for 1920x1080, 30 fps, 12 Mbps |
+| `Record(codec, width, height, fps, bitrate_kbps)` with a file | Start recording an MP4 into the file: `0` h264 or `1` hevc; zero size follows the preview (1920x1080, or 1080x1920 when it is portrait); zero rate/bitrate for 30 fps, 12 Mbps |
 | `RecordStop` | Finish the recording and complete the file |
 
 | Reply | Meaning |
