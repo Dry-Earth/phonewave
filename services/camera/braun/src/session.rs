@@ -536,6 +536,28 @@ impl Session {
             }
             let lux = isp::lux_index(exposure.total(&camera));
             isp::balance(&stats, &mut rendering, &camera.colour, sensitivity, lux);
+            if sequence % 90 == 89 {
+                eprintln!(
+                    "braun: dbg {} seq={} {}x{} lines={} gain={:.2} dig={:.2} mean={:.3} high={:.3} wb={:.2},{:.2} light={:.0} ct={:.0} lux={:.0} ccm0={:.3},{:.3},{:.3}",
+                    camera.id,
+                    sequence,
+                    pw,
+                    ph,
+                    exposure.lines,
+                    exposure.gain,
+                    exposure.digital,
+                    stats.mean,
+                    stats.high,
+                    rendering.wb[0],
+                    rendering.wb[2],
+                    rendering.light,
+                    rendering.ct,
+                    lux,
+                    rendering.ccm[0],
+                    rendering.ccm[1],
+                    rendering.ccm[2],
+                );
+            }
             if exposure_stable >= SETTLED_FRAMES
                 && let Some(active) = &mut sweep
                 && let Some(best) =
