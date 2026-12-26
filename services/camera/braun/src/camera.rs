@@ -632,6 +632,17 @@ fn calibrate(camera: &mut Camera, calibration: &Calibration) {
         }
     }
     camera.role = calibration.role;
+    if camera.role == Some(Role::Macro) {
+        // The macro sensor is tiny and its lens slow; in dim light 33 ms is
+        // not enough even at full gain, and the noise that follows is what
+        // made its colour drift and look unusable. Let the macro preview
+        // integrate up to 100 ms (about 10 fps only while the scene needs
+        // it), while bright scenes keep short exposures and full speed.
+        let slow = (100_000.0 / camera.line_us.max(0.001)) as u32;
+        camera.max_lines_preview = camera
+            .max_lines_preview
+            .max(slow.min(camera.max_lines_still).max(camera.max_lines));
+    }
     camera.zoom = calibration
         .zoom
         .or((calibration.role == Some(Role::Main)).then_some(1.0));
