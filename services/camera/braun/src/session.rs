@@ -253,7 +253,7 @@ impl Session {
                     &Reply::RecordFailed("no camera is open".into()),
                 ),
                 Request::Close => self.set_torch(0),
-                Request::Focus(..) | Request::Release(_) => {}
+                Request::Focus(..) | Request::Release(_) | Request::Exposure(_) => {}
             }
         }
     }
