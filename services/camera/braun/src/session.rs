@@ -355,6 +355,18 @@ impl Session {
                             Reply::RecordFailed("already recording".into())
                         } else if let Some(file) = fds.into_iter().next().map(File::from) {
                             let (input_w, input_h) = isp::preview_size(&camera, self.zoom);
+                            // Zero size follows the preview: landscape
+                            // 1920x1080, or portrait 1080x1920 when the
+                            // preview stands upright.
+                            let (width, height) = if width == 0 && height == 0 {
+                                if input_h > input_w {
+                                    (video::DEFAULT_HEIGHT, video::DEFAULT_WIDTH)
+                                } else {
+                                    (video::DEFAULT_WIDTH, video::DEFAULT_HEIGHT)
+                                }
+                            } else {
+                                (width, height)
+                            };
                             match video::Settings::resolve(
                                 codec,
                                 width,
