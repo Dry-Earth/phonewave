@@ -162,7 +162,7 @@ steinerd offers orientation, acceleration, rotation rate, compass heading,
 light and proximity from the ADSP's sensor core: bmi3x0 accelerometer and
 gyroscope, mxg4300 magnetometer, stk3b6x light and proximity, bu52053nvx
 hall, as odm's `etc/sensor/config` lists them (`json_list`). The tail
-turns on `hexagonrpcd.service` (services/sensors/hexagonrpcd), which
+turns on `hexagonrpcd@adsp.service` (services/sensors/hexagonrpcd), which
 serves the ADSP its configuration from the booted slot's stock vendor and
 odm and from persist (`sensors/registry/registry`), and attaches the
 sensors PD (stock: `sscrpcd sensorspd adsp`). The kernel side is
@@ -189,9 +189,20 @@ finds no device.
 No RTC in the device tree: the kernel keeps time and timesyncd corrects it;
 there is no rtc-offset to carry.
 
+## PIN and encryption
+
+The tail's `phone.conf` turns on secure storage (`secure-storage=goodix`),
+the Gatekeeper (`gatekeeper=goodix`), and the disk-key KeyMint
+(`keymint=qcom-qti`) in the TEE's `keymaster64` over `/dev/tee0`
+(QTEE 5.2.0), as on the 12R and the Edge 70; `keymint.conf` gives KeyMint the
+boot versions and device identity. The kernel carries fscrypt and UFS
+inline crypto (`qcom-ice` v4.0.3), and the Qualcomm KeyMint selftest passes
+on the tablet with them. The home, Droidloom's data and the tablet's own
+folders are encrypted under the PIN's key (`services/encryption`).
+
 ## Needs the maintainer
 
 The `steinerd/top` derivation in the Sensors section: confirm it with
 `steinerctl raw accel 25` while the tablet stands upright as the screen's
-own picture (unrotated, landscape) — about +9.8 on the axis keeps the
+own picture (unrotated, landscape); about +9.8 on the axis keeps the
 tail's `+x`, about -9.8 takes `-x`.

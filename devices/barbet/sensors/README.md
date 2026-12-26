@@ -5,7 +5,7 @@ and proximity, MMC56X3X magnetometer, ICP101XX pressure) run on the ADSP's
 sensor process. The stack is the shared one: `hexagonrpcd` serves the process
 its files over FastRPC, the process publishes SEE on QRTR (service 400), and
 `steinerd` reads SEE and exposes it on D-Bus as `org.steinerd.Sensors1`.
-Denial takes the screen rotation from steinerd. Kernel work: none — the
+Denial takes the screen rotation from steinerd. Kernel work: none; the
 FastRPC node comes with the SoC dtsi.
 
 ```
@@ -26,8 +26,13 @@ data they need:
   registry asserts in `SNS_REG_INIT` and takes the whole ADSP down.
 - `hexagonrpcd/socinfo/` carries the platform attributes the ADSP expects on
   top of the kernel's `soc_id` and `revision`.
-- `steinerd/top` says which sensor-core axis points at the screen's top edge —
+- `steinerd/top` says which sensor-core axis points at the screen's top edge:
   barbet's LSM6DSR sits with `-x` up in portrait.
+- `steinerd/mag-top` says `+y`: the core passes the MMC56x3 magnetometer on
+  in the screen's own axes, not the LSM6DSR's. Measured flat with the top
+  edge to north: less the fitted bias the field reads (-10, 44) µT in x
+  and y, so +y is north; taken in `-x` the heading came out 90 degrees
+  short.
 
 ## Verification
 
@@ -47,5 +52,12 @@ physical sensors.
 
 - The mount matrix the firmware reports is all zero; steinerd falls back to
   the identity matrix, which matches this device.
-- Compass is a fused virtual sensor; it needs a magnetometer calibration pass
-  before its heading is usable.
+- The sensor core offers no rotation vector: this sensor firmware has no
+  fusion (stock Android fused the rotation vector in its own sensor HAL).
+  steinerd fuses the compass itself from the accelerometer, gyroscope and
+  magnetometer; verified against the raw field's geometry to within a
+  degree, holding ±0.6 degrees at rest.
+- `mag_cal` sends one event, bias 0 and accuracy 0, and never learns, so
+  steinerd fits the magnetometer's hard-iron bias itself. On this phone it
+  sits near (-33, -17, 35) µT in a 60 µT field; HeadingAccuracy stays 0
+  until the phone has been turned every way for half a minute.

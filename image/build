@@ -16,6 +16,10 @@
 #   --setup       with --dev-access, no logix: the phone's setup makes the
 #                 account, as on every image without --dev-access.
 #
+# QEMU: PHONEWAVE_QEMU, else the workstation's qemu-aarch64-static (a static
+# build, as the root runs it), else Arch's qemu-user-static, downloaded once
+# into the cache and checked against Arch's keyring.
+#
 # One image for every phone. Writes $PHONEWAVE_CACHE (default
 # /mnt/development/phonewave-cache)/image/out/: userdata.img, the shared
 # init_boot.img, flash.sh. Each phone's boot image is its own:
@@ -47,7 +51,7 @@ done
   { echo "--local-builds and --published exclude each other" >&2; exit 2; }
 shared=$cache/image
 out=$shared/out
-qemu=$shared/qemu/usr/bin/qemu-aarch64-static
+qemu=${PHONEWAVE_QEMU:-$(command -v qemu-aarch64-static || echo "$shared/qemu/usr/bin/qemu-aarch64-static")}
 gnupg=$shared/gnupg
 root=$out/root
 
@@ -62,8 +66,11 @@ verify_with() {  # KEYRING FILE: FILE.sig is a good signature by a key in KEYRIN
 
 host() {
   mkdir -p "$shared/qemu" "$shared/pkg" "$out"
+  # The init_boot comes last: what it needs is checked first.
+  "$here/init-boot" --check
+  [ -z "${PHONEWAVE_QEMU:-}" ] || [ -x "$qemu" ] || { echo "PHONEWAVE_QEMU: no $qemu" >&2; exit 1; }
 
-  if [ ! -x "$qemu" ]; then
+  if [ ! -x "$qemu" ] && [ -z "${PHONEWAVE_QEMU:-}" ]; then
     local version file
     version=$(curl -sSf https://archlinux.org/packages/extra/x86_64/qemu-user-static/json/ |
       python -c 'import json,sys; d=json.load(sys.stdin); e=d["epoch"]; print((f"{e}:" if e else "") + d["pkgver"] + "-" + d["pkgrel"])')
@@ -127,8 +134,14 @@ Server = file://$out/repo"
       [ -n "$dev_access" ] || rm -f "$out/repo"/droidloom-gapps-*
     done
   fi
-  [ -n "$published" ] ||
+  if [ -z "$published" ]; then
     repo-add -q "$out/repo/phonewave.db.tar.zst" "$out/repo/"*.pkg.tar.zst
+    # A recipe built again at the same version has a new checksum, and pacman
+    # calls the old copy in its cache corrupted: this repository's packages
+    # are local, so none stays there.
+    local file
+    for file in "$out/repo/"*.pkg.tar.zst; do rm -f "$shared/pkg/${file##*/}"; done
+  fi
 
   cat > "$out/pacman.conf" <<EOF
 [options]
@@ -162,9 +175,17 @@ EOF
   [ -n "$published" ] && flags+=(--published)
   [ -n "$dev_access" ] && flags+=(--dev-access)
   [ -n "$setup" ] && flags+=(--setup)
-  PHONEWAVE_CACHE=$cache PHONEWAVE_VAULT=$vault \
+  local status=0
+  PHONEWAVE_CACHE=$cache PHONEWAVE_VAULT=$vault PHONEWAVE_QEMU=$qemu \
     unshare --map-auto --map-root-user --mount --pid --fork --mount-proc \
-    "$0" --inside "${flags[@]}"
+    "$0" --inside "${flags[@]}" || status=$?
+  # Nor after: pacman copies them into its cache as it installs, and a later
+  # --published build would meet them under the published files' names and
+  # call them corrupted.
+  if [ -z "$published" ]; then
+    for file in "$out/repo/"*.pkg.tar.zst; do rm -f "$shared/pkg/${file##*/}"; done
+  fi
+  [ "$status" = 0 ] || exit "$status"
 
   # The init_boot every phone shares.
   "$here/init-boot" "$out/init_boot.img" ${dev_access:+--dev-access}
@@ -341,7 +362,10 @@ EOF
   size=$(du -s -B1M "$root" | cut -f1)
   size=$((size + size / 4 + 256))
   rm -f "$out/userdata.raw" "$out/userdata.img"
-  mkfs.ext4 -q -F -i 8192 -U "$uuid" -d "$root" "$out/userdata.raw" "${size}M"
+  # The person's folders are encrypted from the first start: fscrypt needs
+  # `encrypt`, and the inline engine's IVs need inode numbers that never move.
+  mkfs.ext4 -q -F -i 8192 -O encrypt,stable_inodes -U "$uuid" -d "$root" \
+    "$out/userdata.raw" "${size}M"
   img2simg "$out/userdata.raw" "$out/userdata.img"
   rm "$out/userdata.raw"
 }

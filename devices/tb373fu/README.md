@@ -39,7 +39,7 @@ USB gadget: ECM networking + ACM serial + FunctionFS fastboot);
 `boot/build-boot.sh N` packs release `devices-N-tb373fu` from
 `linux-perpetua-build`: it verifies zero build warnings and runs
 `devices/handoff/test`, builds an erofs tail containing the kernel modules,
-`boot/tail/` drop-ins (`denial.service.d/tb373fu.conf`), and device firmware
+`boot/tail/` (`phone.conf`, the fingerprint sensor), and device firmware
 (`novatek_ts_fw_tm.bin`, `mediatek/tb373fu-wifi-nvram.bin`,
 `arm/mali/arch11.8/mali_csffw.bin`), packs it onto the template `boot_b`
 with `devices/boot/mediatek-lk --tail`, and AVB-signs the result into
@@ -61,14 +61,25 @@ Perpetua drives USB-PD and buck charging natively:
 
 ## Denial
 
-Denial runs from the shared image's `denial` pacman package with the tail
-drop-in `boot/tail/systemd/system/denial.service.d/tb373fu.conf`
-(`DENIAL_RENDER_DEVICE=/dev/dri/renderD128` and
-`PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1`).
+Denial runs from the shared image's `denial` pacman package, on PanVK:
+mesa-denial lets PanVK run on the G615's Valhall v11
+(`image/recipes/mesa-denial/patches/`); the launcher finds panthor's render
+node itself.
 
 Perpetua has the touchscreen, the pen and the keys: power and volume-down
 on the PMIC (`mtk-pmic-keys`), volume-up on the SoC keypad
 (`mt6779-keypad`).
+
+## PIN and encryption
+
+The tail's `phone.conf` turns on the Beanpod TEE, its Gatekeeper and the
+disk-key KeyMint (`tee=beanpod`, `gatekeeper=beanpod`, `keymint=beanpod`).
+The home, Droidloom's data and the tablet's own folders are encrypted under
+the PIN's key (`services/encryption`), with file contents through the UFS
+inline crypto (root mounted `inlinecrypt`). The PIN was already in the
+Beanpod Gatekeeper, so `phonewave-encryption setup` needed no reset. Vault
+`boot/boot-572-tee.img` on `boot_b` is the first boot image with the
+`keymint=beanpod` tail.
 
 ## Fastboot
 
@@ -99,7 +110,7 @@ If a `boot_b` image does not come back:
 
 The bootloader may fall back to slot A on its own; that is not relied on.
 
-`tools/preloader-fastboot` asks the preloader for fastboot over its
+`tools/phone-preloader-fastboot` (Phonewave's) asks the preloader for fastboot over its
 serial port (`0e8d:2000`, open for about three seconds at the start of
 each boot). Untested.
 

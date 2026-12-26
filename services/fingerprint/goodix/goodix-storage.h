@@ -6,6 +6,7 @@
  * is opened, and only path metadata is logged, never contents.
  * Wire definitions: Qualcomm minkipc libfsservice headers.
  */
+#include <stdbool.h>
 #include <dirent.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -15,6 +16,17 @@
 #include "gpfs_msg.h"
 
 #define GOODIX_TEMPLATE_ROOT "/data/vendor/goodix/"
+/* Factory calibration the trusted apps read from persist's goodix/, served
+ * read-only from the calibration copy. One list for every Goodix family, as
+ * secure storage serves them all: the NX809J's ultrasonic app, then the
+ * optical "SZ" app of the Edge 40 Pro (rtwo), which also reads the base and
+ * matrix files through legacy GPFS. A phone's copy holds only its own. */
+#define GOODIX_CALIBRATION_NAMES \
+    "cali_data_0.so","cali_data_0.so.bak","cali_data_extra_0.so.bak", \
+    "cali_data.so","cali_data.so.bak","BMatrix.so","HLBMatrix.so","ExtraBMatrix.so", \
+    "caliParamsInfo.so","chartbase.so","midbase.so","midbase.so.bak", \
+    "highflesh.so","highflesh.so.bak","extra_cali_data.so","extra_cali_data.so.bak", \
+    "gf_extra_feature.so","gf_cali_uid.so"
 #define GOODIX_STORE_LIMIT (4*1024*1024)
 #define GOODIX_STORE_FILES 64
 
@@ -38,7 +50,7 @@ struct goodix_storage {
  * store, -1 denied. The basename is copied to name. */
 static int storage_name(const char *path,char name[80])
 {
-    static const char *calibration[]={"cali_data_0.so","cali_data_0.so.bak","cali_data_extra_0.so.bak"};
+    static const char *calibration[]={GOODIX_CALIBRATION_NAMES};
     static const char *persist[]={"/mnt/vendor/persist/goodix/","/persist/goodix/"};
     if (!memchr(path,0,TZ_CM_MAX_NAME_LEN)) {errno=EINVAL;return -1;}
     for (size_t j=0;j<sizeof(persist)/sizeof(*persist);j++) {
@@ -92,6 +104,7 @@ static int storage_openat(struct goodix_storage *s,const char *path,int flags)
     int writing=(flags&O_ACCMODE)!=O_RDONLY || (flags&(O_CREAT|O_TRUNC));
     if (!where && writing) {errno=EROFS;return -1;}
     int dir=where?s->store:s->calibration;
+    if (dir<0) {errno=ENOENT;return -1;}
     int fd=openat(dir,name,(flags&~(O_TRUNC|O_CREAT|O_EXCL))|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
     if (fd>=0 && (flags&(O_CREAT|O_EXCL))==(O_CREAT|O_EXCL)) {close(fd);errno=EEXIST;return -1;}
     if (fd<0 && errno==ENOENT && where && (flags&O_CREAT)) {
@@ -280,7 +293,10 @@ static int storage_gp(struct goodix_listener *l)
     storage_log(l->id,cmd,(char *)req+4);
     if (op==0 || op==1) {
         const tz_gpfile_read_req_t *r=(void *)req;
-        size_t cap=op?sizeof(((tz_gpfile_write_req_t *)0)->buf):sizeof(((tz_gpfile_read_rsp_t *)0)->buf);
+        /* The app sizes its chunks to the registered buffer, past the
+         * nominal 500 KiB arrays: what fits after the header is allowed. */
+        size_t header=op?offsetof(tz_gpfile_write_req_t,buf):offsetof(tz_gpfile_read_rsp_t,buf);
+        size_t cap=size>header?size-header:0;
         if (r->offset<0 || r->count>cap || (uint64_t)r->offset+r->count>GOODIX_STORE_LIMIT) {errno=EINVAL;goto done;}
         fd=storage_openat(s,r->pathname,op?O_RDWR|O_CREAT:O_RDONLY);
         if (fd<0) goto done;
@@ -318,7 +334,9 @@ static int storage_gp(struct goodix_listener *l)
     if (fd>=0) close(fd);
     int error=ret?(errno?errno:EIO):0;
     ((tz_gpfile_err_rsp_t *)mem)->err=error;
-    if (error) fprintf(stderr,"storage GPFS command=%u error=%d\n",cmd,error);
+    if (error && op<=1) fprintf(stderr,"storage GPFS command=%u error=%d offset=%d count=%u\n",cmd,error,
+        ((tz_gpfile_read_req_t *)req)->offset,((tz_gpfile_read_req_t *)req)->count);
+    else if (error) fprintf(stderr,"storage GPFS command=%u error=%d\n",cmd,error);
     explicit_bzero(req,size);free(req);return 0;
 }
 static qcomtee_result_t storage_dispatch(struct qcomtee_object *object,qcomtee_op_t op,
@@ -372,7 +390,7 @@ static int storage_open_dir(const char *path,int create)
     return fd;
 }
 static int storage_start(struct goodix_storage *s,struct qcomtee_object *root,struct qcomtee_object *env,
-                         const char *calibration,const char *store)
+                         const char *calibration,const char *store,bool own_gpfs)
 {
     s->initialized=1;s->calibration=s->store=-1;
     for (int i=0;i<8;i++) s->files[i]=-1;
@@ -392,10 +410,9 @@ static int storage_start(struct goodix_storage *s,struct qcomtee_object *root,st
     if (err) {errno=err;perror("storage thread");goto fail;}
     s->started=1;
     for (int i=0;i<2;i++) {
-        /* Device deployment delegates GPFS to the shared credential storage
-         * service so a Gatekeeper call can run during Goodix enrollment. */
-        const char *external=getenv("GOODIX_EXTERNAL_GPFS");
-        if(i==1 && external && !strcmp(external,"1")) continue;
+        /* GPFS is the shared credential storage service's unless the caller
+         * serves it, so a Gatekeeper call can run during Goodix enrollment. */
+        if (i==1 && !own_gpfs) continue;
         struct goodix_listener *l=calloc(1,sizeof(*l));
         if (!l) goto fail;
         l->storage=s;l->id=i?GPFILE_SERVICE_ID:FILE_SERVICE_ID;l->size=i?GPFILE_SERVICE_BUF_LEN:FILE_SERVICE_BUF_LEN;

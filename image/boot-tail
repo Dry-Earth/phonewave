@@ -5,9 +5,10 @@
 # RELEASE_DIR is a kernel release (devices/README.md, "A kernel release").
 # DEVICE_DIR holds what the device adds next to the modules, laid out as the
 # release folder:
-# firmware/ (looked up before /usr/lib/firmware), systemd/system/ (units
-# the early userspace hands to systemd, and <target>.wants/ links that turn
-# on the services the hardware has) and stock-firmware.conf with its
+# firmware/ (looked up before /usr/lib/firmware), phone.conf (what the
+# phone has, from which phonewave-system's generator turns services on),
+# systemd/system/ (units of the kernel's own, which the early userspace
+# hands to systemd) and stock-firmware.conf with its
 # .sha256 (the firmware the phone's own partitions hold, which the early
 # userspace binds into firmware/ through image/stock-firmware), and what
 # services read about the hardware, such as dmail/device.toml, the modem's
@@ -50,9 +51,22 @@ if [ -f "$device/tail-packages" ]; then
   done < "$device/tail-packages"
 fi
 if [ -f "$device/stock-firmware.conf" ]; then
-  target=$(. "$device/stock-firmware.conf"; echo "$target")
   install -Dm755 "$(dirname "$0")/stock-firmware" "$stage/$name/libexec/stock-firmware"
-  mkdir -p "$stage/$name/firmware/$target"
+  # What stock-firmware binds over: the tail is read-only on the phone.
+  # shellcheck disable=SC1090,SC2154
+  points=$(slot= target= firmware= files=; . "$device/stock-firmware.conf"
+    [ -z "$target" ] || echo "d $target"
+    for f in $firmware; do echo "d ${f%%=*}"; done
+    for f in $files; do echo "f ${f%%=*}"; done)
+  while read -r kind path; do
+    [ -n "$path" ] || continue
+    if [ "$kind" = d ]; then
+      mkdir -p "$stage/$name/firmware/$path"
+    else
+      mkdir -p "$(dirname "$stage/$name/firmware/$path")"
+      [ -e "$stage/$name/firmware/$path" ] || : >"$stage/$name/firmware/$path"
+    fi
+  done <<<"$points"
 fi
 # Compressed with LZ4: the firmware and System.map shrink by about half,
 # which a boot partition with little room left needs (the RedMagic's, once

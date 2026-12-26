@@ -2,7 +2,7 @@
 # among them: Denial builds it into its own package.
 # Build: image/pack denial-apps
 pkgbase=denial-apps
-_apps=(calls camera messages sensors)
+_apps=(camera clock files gallery packages phone sensors)
 pkgname=("${_apps[@]/#/denial-app-}")
 license=(GPL-3.0-or-later CC-BY-SA-4.0 Apache-2.0)
 _src=$startdir/../../../../denial-apps
@@ -15,7 +15,12 @@ depends=(glibc gcc-libs libxkbcommon wayland vulkan-icd-loader fontconfig)
 
 build() {
   cd "$_src"
-  cargo build --release --locked --target $TARGET -p calls -p camera -p messages -p sensors
+  # alpm also builds alpm-sys for this computer, for its build script: that
+  # pkg-config lookup takes this computer's libalpm, not the phone's.
+  export HOST_PKG_CONFIG_SYSROOT_DIR=/
+  export HOST_PKG_CONFIG_LIBDIR=/usr/lib/pkgconfig:/usr/share/pkgconfig
+  cargo build --release --locked --target $TARGET -p camera -p clock -p clock-service \
+    -p files -p gallery -p packages -p packages-service -p phone -p sensors
 }
 
 _package_app() {  # APP DESKTOP-NAME
@@ -34,22 +39,69 @@ _package_app() {  # APP DESKTOP-NAME
     "$_src/LICENSES/Apache-2.0.txt"
 }
 
-package_denial-app-calls() {
-  pkgdesc='Phone calls and contacts for Denial'
-  _package_app calls Calls
-}
-
 package_denial-app-camera() {
   pkgdesc='Camera for Denial'
   _package_app camera Camera
 }
 
-package_denial-app-messages() {
-  pkgdesc='Messages for Denial'
-  _package_app messages Messages
-  local bin=$_src/target/$TARGET/release
+package_denial-app-clock() {
+  pkgdesc='Clock, alarms (with s2idle RTC wake), timers and stopwatch for Denial'
+  depends=("${depends[@]}" dbus)
+  _package_app clock Clock
+  local bin=$_src/target/$TARGET/release svc=$_src/apps/clock-service/packaging
+  install -Dm755 "$bin/denial-clockd" "$pkgdir/usr/lib/denial-apps/denial-clockd"
+  install -Dm755 "$bin/denial-clock-wake" "$pkgdir/usr/lib/denial-apps/denial-clock-wake"
+  install -Dm644 "$svc/denial-clockd.service" "$pkgdir/usr/lib/systemd/user/denial-clockd.service"
+  install -Dm644 "$svc/org.denialwm.Clock1.service" "$pkgdir/usr/share/dbus-1/services/org.denialwm.Clock1.service"
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../denial-clockd.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/denial-clockd.service"
+  install -Dm644 "$svc/denial-clock-wake.service" "$pkgdir/usr/lib/systemd/system/denial-clock-wake.service"
+  install -Dm644 "$svc/org.denialwm.ClockWake1.service" "$pkgdir/usr/share/dbus-1/system-services/org.denialwm.ClockWake1.service"
+  install -Dm644 "$svc/org.denialwm.ClockWake1.conf" "$pkgdir/usr/share/dbus-1/system.d/org.denialwm.ClockWake1.conf"
+}
+
+package_denial-app-files() {
+  pkgdesc='File manager for Denial'
+  _package_app files Files
+}
+
+package_denial-app-gallery() {
+  pkgdesc='Photo and video gallery for Denial'
+  depends=("${depends[@]}" libavformat.so libavcodec.so libavutil.so libswscale.so libswresample.so libpipewire)
+  _package_app gallery Gallery
+}
+
+package_denial-app-packages() {
+  pkgdesc="Packages, Denial's store, and its pacman service"
+  depends=("${depends[@]}" pacman dbus polkit)
+  optdepends=('archlinux-appstream-data: app names, summaries and icons')
+  _package_app packages Packages
+  local bin=$_src/target/$TARGET/release svc=$_src/apps/packages-service/packaging
+  install -Dm755 "$bin/denial-packages" "$pkgdir/usr/lib/denial-apps/denial-packages"
+  install -Dm644 "$svc/denial-packages.service" "$pkgdir/usr/lib/systemd/system/denial-packages.service"
+  install -Dm644 "$svc/org.denialwm.Packages1.service" "$pkgdir/usr/share/dbus-1/system-services/org.denialwm.Packages1.service"
+  install -Dm644 "$svc/org.denialwm.Packages1.conf" "$pkgdir/usr/share/dbus-1/system.d/org.denialwm.Packages1.conf"
+  install -Dm644 "$svc/org.denialwm.packages.policy" "$pkgdir/usr/share/polkit-1/actions/org.denialwm.packages.policy"
+  install -Dm644 "$svc/denial-packages-notifier.service" "$pkgdir/usr/lib/systemd/user/denial-packages-notifier.service"
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../denial-packages-notifier.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/denial-packages-notifier.service"
+}
+
+package_denial-app-phone() {
+  pkgdesc='Calls, messages and contacts for Denial'
+  # The two apps it was.
+  provides=(denial-app-calls denial-app-messages)
+  conflicts=(denial-app-calls denial-app-messages)
+  replaces=(denial-app-calls denial-app-messages)
+  _package_app phone Calls
+  # Started by the names of those two, it opens as they did.
+  ln -s phone "$pkgdir/usr/lib/denial-apps/calls"
+  ln -s phone "$pkgdir/usr/lib/denial-apps/messages"
+  local bin=$_src/target/$TARGET/release packaging=$_src/apps/phone/packaging
   install -Dm755 "$bin/messages-notifier" "$pkgdir/usr/lib/denial-apps/messages-notifier"
-  install -Dm644 "$_src/apps/messages/packaging/messages-notifier.service" "$pkgdir/usr/lib/systemd/user/messages-notifier.service"
+  # Its notifications keep their own icon.
+  install -Dm644 "$packaging/org.denialwm.Messages.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/org.denialwm.Messages.png"
+  install -Dm644 "$packaging/messages-notifier.service" "$pkgdir/usr/lib/systemd/user/messages-notifier.service"
   sed -i 's|^ExecStart=.*|ExecStart=/usr/lib/denial-apps/messages-notifier|' "$pkgdir/usr/lib/systemd/user/messages-notifier.service"
   install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
   ln -s ../messages-notifier.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/messages-notifier.service"

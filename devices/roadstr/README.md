@@ -28,7 +28,7 @@ Installing a kernel by hand: write boot-NAME.img to
 /dev/disk/by-partlabel/boot_b and compare its sha256. `tools/phone-reboot
 roadstr` then checks that boot_b carries its kernel's modules and that slot B
 is marked successful; `--reboot` reboots.
-`ssh roadstr sh < boot/parity-check.sh` prints a read-only health report.
+`tools/phone-health roadstr` prints a read-only health report.
 
 Fingerprint: fprintd runs on the `fingerprint-phonewave` packages, as on
 every phone (services/fingerprint). The tail's `fingerprint/sensor.conf`
@@ -37,6 +37,12 @@ names the JIIOV sensor and `denial/fingerprint.json` its mark and panel;
 gives `/dev/tee_fp` for the sensor and `/dev/fp_illumination` in the panel
 driver. Preserve persist's `jiiov/` factory calibration and keep it
 read-only.
+
+PIN and encryption: the tail's `phone.conf` turns on secure storage, the
+Gatekeeper and the disk-key KeyMint in the TEE's keymaster64, as on the
+12R; `keymint.conf` gives KeyMint the stock boot versions (Android 16, the
+2026-04-01 patches). The home, Droidloom's data and the phone's own folders
+are encrypted under the PIN's key (services/encryption).
 
 Sensors: the ADSP runs them. The tail turns on hexagonrpcd
 (services/sensors/hexagonrpcd), which hands the ADSP the stock sensor

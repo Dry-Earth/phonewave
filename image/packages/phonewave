@@ -10,34 +10,58 @@ radio-addr
 accessory-pair
 stylus-link
 alsa-ucm-phonewave
+# Speaker protection; it sets up the card a phone's tail names.
+cs35l41-protection
 callaudio
 calls-manager
+# Ringtones, notification sounds and alarms.
+denial-sounds
 qrtr
 rmtfs
 tqftpserv
 dmail
 rfsd
 battery-stats
+usb-sleep-inhibit
 hexagonrpcd
 fastrpc-audio
 steinerd
 braun
 screen-record
 wallpaper-depth
+# A video as the wallpaper; idle until one is chosen in Settings.
+video-wallpaper
 weatherd
-denial-app-calls
+phonewave-pushd
 denial-app-camera
-denial-app-messages
+denial-app-clock
+denial-app-files
+denial-app-gallery
+denial-app-phone
+# Denial's store.
+denial-app-packages
+# The apps it features, by other makers.
+denial-featured
 denial-app-sensors
+# The web browser.
+vector5
 slot-success
 ufs-boot-lpm
+# Kernel and init_boot updates, which Packages offers.
+phonewave-boot
 phonewave-gatekeeper
+# The key of the person's encrypted folders; idle until set up.
+phonewave-encryption
+# NFC; its udev rule starts it on a phone with an NFC controller.
+neard
 # fprintd's library with the uff driver, in place of Arch's, and the phone
 # sensors' programs; a phone's tail names its sensor.
 libfprint-phonewave
 fingerprint-phonewave
 # Host KeyMint proxy for Qualcomm OneKeyMint phones; turned on from the tail.
 qcom-keymint
+# Disk-key KeyMint backends and boot setup for MediaTek TEEs; turned on from the tail.
+phonewave-keymint
 # Mesa main, for the Adreno 722, in place of Arch's.
 mesa-denial
 vulkan-freedreno-denial
@@ -49,3 +73,6 @@ ffmpeg-denial
 # BlueZ that reads HID Report Maps past 512 octets (the OnePlus Pad 3
 # Keyboard), in place of Arch's.
 bluez-denial
+# NetworkManager that keeps WoWLAN-enabled Wi-Fi associated across s2idle wake
+# instead of tearing down and re-scanning, in place of Arch's.
+networkmanager-denial

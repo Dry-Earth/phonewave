@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Build the RedMagic's own build of linux-perpetua and its boot image: the
 # kernel, then the filesystem image/boot-tail packs with its modules, the
-# firmware that overrides linux-firmware's and tail/. The boot userspace is
+# firmware the image does not carry and tail/. The boot userspace is
 # the init_boot image of image/init-boot; no device access.
 # Usage: build-boot.sh N [--name NAME] [BUILD-OPTIONS...]
 #   (release <version>-devicesN-nx809j, built unless it exists; writes the
@@ -38,11 +38,17 @@ cp -a $HERE/tail/. $T/device/
 mkdir $T/device/firmware
 (cd $V/firmware/tail && find qcom/gen80200_* qcom/kaanapali/nubia/nx809j-vendor \
 	ath12k qca goodix -type f -print0 | cpio -0 -pdm --quiet $T/device/firmware)
+# The WCN7860's program is the Pad 4's, WLAN.GNG.2.0-01536: the phone's own,
+# 01243.4, crashed in a sleep that keeps Wi-Fi connected. board.bin and
+# regdb.bin stay the phone's.
+WLAN=ath12k/WCN7860/hw2.0
+(cd ${V:h}/iceland/firmware/tail && grep -E " $WLAN/(amss|aux_ucode|m3)\.bin\$" SHA256SUMS | sha256sum -c --quiet)
+cp --remove-destination ${V:h}/iceland/firmware/tail/$WLAN/{amss,aux_ucode,m3}.bin $T/device/firmware/$WLAN/
 # The audio topology, built from ../audio/topology/Nubia-NX809J.m4 (the vault's
 # copy is the shipped one, without the external display). alsatplg reports the
-# DAI widgets the kernel adds as undefined.
-TP=$HERE/../audio/topology
-m4 -I $TP $TP/Nubia-NX809J.m4 > $T/Nubia-NX809J.conf
+# DAI widgets the kernel adds as undefined. The AudioReach macros are
+# Phonewave's one copy, services/audio/topology.
+m4 -I ${HERE:h:h:h}/services/audio/topology $HERE/../audio/topology/Nubia-NX809J.m4 > $T/Nubia-NX809J.conf
 mkdir -p $T/device/firmware/qcom/kaanapali
 alsatplg -c $T/Nubia-NX809J.conf -o $T/device/firmware/qcom/kaanapali/Nubia-NX809J-tplg.bin 2>/dev/null
 # The voice call profile, made from the stock ACDB as audio/voice.toml says;

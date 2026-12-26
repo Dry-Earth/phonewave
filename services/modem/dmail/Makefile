@@ -22,4 +22,6 @@ install:
 	install -Dm644 packaging/geoclue.conf $(DESTDIR)/etc/geoclue/conf.d/90-dmail.conf
 	ln -sf /run/dmail/geoclue-wifi.conf $(DESTDIR)/etc/geoclue/conf.d/91-dmail-wifi.conf
 	install -Dm644 packaging/dmail.sysusers $(DESTDIR)$(PREFIX)/lib/sysusers.d/dmail.conf
+	install -Dm644 packaging/tail-units $(DESTDIR)$(PREFIX)/lib/phonewave/tail-units/dmail
+	install -Dm644 packaging/encryption-folders.conf $(DESTDIR)$(PREFIX)/lib/phonewave-encryption/folders.d/60-dmail.conf
 	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/dmail/LICENSE

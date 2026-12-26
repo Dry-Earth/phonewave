@@ -13,7 +13,9 @@ use futures_lite::{StreamExt, future};
 
 use crate::bus::{Bus, Command, Event as Signal, Kind, Props};
 use crate::frame::Frame;
+use crate::fusion::{Fusion, heading};
 use crate::iio;
+use crate::magcal::{self, HardIron};
 use crate::orientation::Classifier;
 use crate::pb::{self, Value};
 use crate::qmi;
@@ -27,6 +29,12 @@ enum Source {
     Gyro,
     /// The gyroscope's bias, which the core tracks while the phone is still.
     GyroCal,
+    /// The magnetometer, uncorrected: the phone's own magnets put hundreds
+    /// of uT on it.
+    Mag,
+    /// The magnetometer's hard-iron bias and how well the core knows it,
+    /// which the core tracks as the phone turns (a figure 8).
+    MagCal,
     /// The core's rotation vector, fused from the accelerometer, gyroscope
     /// and a magnetometer it calibrates itself.
     RotationVector,
@@ -45,10 +53,12 @@ enum Source {
 }
 
 impl Source {
-    const ALL: [Source; 12] = [
+    const ALL: [Source; 14] = [
         Source::Accel,
         Source::Gyro,
         Source::GyroCal,
+        Source::Mag,
+        Source::MagCal,
         Source::RotationVector,
         Source::Light,
         Source::WiseRgb,
@@ -77,6 +87,8 @@ impl Source {
             Source::Accel => "accel",
             Source::Gyro => "gyro",
             Source::GyroCal => "gyro_cal",
+            Source::Mag => "mag",
+            Source::MagCal => "mag_cal",
             Source::RotationVector => "rotv",
             Source::Light => "ambient_light",
             Source::WiseRgb => "wise_rgb",
@@ -95,7 +107,7 @@ impl Source {
         Some(match self {
             Source::Accel => usf::kind::ACCEL,
             Source::Gyro => usf::kind::GYRO,
-            Source::GyroCal => return None,
+            Source::GyroCal | Source::Mag | Source::MagCal => return None,
             Source::RotationVector => usf::kind::ROTATION_VECTOR,
             Source::Light => usf::kind::LIGHT,
             Source::WiseRgb => return None,
@@ -121,6 +133,16 @@ impl Source {
         }
     }
 }
+
+/// The physical sensors the local fusion needs, where the hub has no
+/// rotation vector of its own.
+const FUSION_SOURCES: &[Source] = &[
+    Source::Accel,
+    Source::Gyro,
+    Source::GyroCal,
+    Source::Mag,
+    Source::MagCal,
+];
 
 /// The sources a claim runs. The first gives the readings and says whether
 /// the phone has the sensor; the gyroscope's calibration comes along where
@@ -187,6 +209,8 @@ struct Sensor {
     usf: Option<UsfSensor>,
     /// Its attributes came and do not say it is unavailable.
     available: bool,
+    /// The hub has answered whether it has it.
+    looked_up: bool,
     on: bool,
 }
 
@@ -224,6 +248,10 @@ enum Reading {
     Accel([f32; 3]),
     Gyro([f32; 3]),
     GyroBias([f32; 3]),
+    /// In µT, and the calibration's accuracy, 0 to 3.
+    Mag([f32; 3]),
+    /// The magnetometer's bias and how well the core knows it, 0-3.
+    MagBias([f32; 3], u8),
     /// x, y, z, w, and the heading's accuracy, 0 to 3.
     Rotation([f32; 4], u8),
     Lux(f32),
@@ -259,8 +287,31 @@ struct State {
     classifier: Classifier,
     /// The sensor hub's axes against the screen's.
     frame: Frame,
+    /// The magnetometer's axes against the screen's.
+    mag_frame: Frame,
     /// The gyroscope's bias in rad/s, as the core last reported it.
     gyro_bias: [f32; 3],
+    /// The magnetometer's bias in µT, as `mag_cal` last reported it, and
+    /// how well the core knows it (0-3): the heading's accuracy.
+    mag_bias: [f32; 3],
+    mag_accuracy: u8,
+    /// How well the core's own `mag_cal` knows the bias; while it does
+    /// not (0), steinerd fits the bias itself.
+    core_mag_accuracy: u8,
+    hard_iron: HardIron,
+    /// Why the last fit missed, said once.
+    mag_miss: Option<magcal::Miss>,
+    /// The bias last written for the next run.
+    mag_saved: Option<[f32; 3]>,
+    /// The local rotation vector, while the compass runs where the hub has
+    /// no `rotv`. It holds the filter; the last reading of each sensor it
+    /// fuses follows.
+    fusion: Option<Fusion>,
+    fusion_accel: [f32; 3],
+    fusion_gyro: [f32; 3],
+    fusion_mag: [f32; 3],
+    /// When the filter last stepped, in ns.
+    fusion_at: Option<u64>,
     /// When each throttled value was last published, in ns.
     heading_at: Option<u64>,
     acceleration_at: Option<u64>,
@@ -272,6 +323,11 @@ struct State {
     step_count: Option<u64>,
     /// Events not yet sent.
     fired: Vec<Signal>,
+    /// Claims to answer once the properties are published.
+    replies: Vec<async_channel::Sender<()>>,
+    /// Claims that started the orientation, answered with its first
+    /// reading.
+    first_reading: Vec<async_channel::Sender<()>>,
 }
 
 /// How long one wait for the sensor hub lasts before it is logged again.
@@ -285,8 +341,10 @@ const SETTLE_TRIES: usize = 20;
 
 impl Daemon {
     pub async fn run(mut self) -> Result<(), String> {
+        let frame = Frame::load();
         let mut state = State {
-            frame: Frame::load(),
+            frame,
+            mag_frame: Frame::load_mag(frame),
             ..State::default()
         };
         if let Some(registry) = Registry::load() {
@@ -325,11 +383,7 @@ impl Daemon {
                         )
                         .await
                         {
-                            Wake::Command(c) => {
-                                if let Some(ack) = state.command(c) {
-                                    let _ = ack.try_send(());
-                                }
-                            }
+                            Wake::Command(c) => self.idle_command(&mut state, c),
                             Wake::Stop => return Ok(()),
                             _ => {}
                         }
@@ -337,9 +391,7 @@ impl Daemon {
                     continue;
                 }
                 Wake::Command(c) => {
-                    if let Some(ack) = state.command(c) {
-                        let _ = ack.try_send(());
-                    }
+                    self.idle_command(&mut state, c);
                     continue;
                 }
                 Wake::Stop => return Ok(()),
@@ -354,7 +406,7 @@ impl Daemon {
                 Err(e) => eprintln!("steinerd: sensor core lost: {e}"),
             }
             state.lost();
-            self.bus.publish(&state.props);
+            self.publish(&mut state);
         }
     }
 
@@ -368,11 +420,7 @@ impl Daemon {
                 Wake::Gone
             };
             match future::or(self.outside(), wait).await {
-                Wake::Command(c) => {
-                    if let Some(ack) = state.command(c) {
-                        let _ = ack.try_send(());
-                    }
-                }
+                Wake::Command(c) => self.idle_command(state, c),
                 Wake::Stop => return Ok(()),
                 _ => {}
             }
@@ -385,11 +433,7 @@ impl Daemon {
         eprintln!("steinerd: no sensor core or IIO sensors available; idling");
         loop {
             match self.outside().await {
-                Wake::Command(c) => {
-                    if let Some(ack) = state.command(c) {
-                        let _ = ack.try_send(());
-                    }
-                }
+                Wake::Command(c) => self.idle_command(state, c),
                 Wake::Stop => return Ok(()),
                 _ => {}
             }
@@ -422,9 +466,7 @@ impl Daemon {
                     continue;
                 }
                 Wake::Command(c) => {
-                    if let Some(ack) = state.command(c) {
-                        let _ = ack.try_send(());
-                    }
+                    self.idle_command(state, c);
                     continue;
                 }
                 Wake::Stop => return Ok(()),
@@ -441,16 +483,28 @@ impl Daemon {
             }
             drop(hub);
             state.lost();
-            self.bus.publish(&state.props);
+            self.publish(state);
         }
     }
 
-    /// The properties, then the events since.
+    /// The properties, then the events and the claims' answers since.
     fn publish(&self, state: &mut State) {
         self.bus.publish(&state.props);
         for event in state.fired.drain(..) {
             self.bus.emit(event);
         }
+        for reply in state.replies.drain(..) {
+            self.bus.reply(reply);
+        }
+    }
+
+    /// Takes a command while no hub runs: there is nothing to start or
+    /// stop.
+    fn idle_command(&self, state: &mut State, c: Command) {
+        if let Some(ack) = state.command(c) {
+            let _ = ack.try_send(());
+        }
+        self.publish(state);
     }
 
     /// A command or a stop signal.
@@ -484,7 +538,7 @@ impl Daemon {
         state.props.has_compass = sensors.has_compass();
         state.props.has_light = sensors.has_light();
         state.props.has_proximity = sensors.has_proximity();
-        self.bus.publish(&state.props);
+        self.publish(state);
 
         let started = Instant::now();
         let mut was_light = false;
@@ -538,10 +592,8 @@ impl Daemon {
                 };
 
                 if let Some((x, y, z)) = accel {
-                    if want_orient
-                        && let Some(o) = state.classifier.feed(x as f32, y as f32, z as f32, now_ns)
-                    {
-                        state.props.orientation = o;
+                    if want_orient {
+                        state.orient(x as f32, y as f32, z as f32, now_ns);
                     }
                     if want_accel {
                         state.props.acceleration = (x, y, z);
@@ -552,7 +604,7 @@ impl Daemon {
                     state.props.rotation_rate = (f64::from(fx), f64::from(fy), f64::from(fz));
                 }
                 if want_compass && let (Some(a), Some((mx, my, mz))) = (accel, sensors.read_mag()) {
-                    let (fx, fy, fz) = state.frame.vector(mx as f32, my as f32, mz as f32);
+                    let (fx, fy, fz) = state.mag_frame.vector(mx as f32, my as f32, mz as f32);
                     let m = (f64::from(fx), f64::from(fy), f64::from(fz));
                     if let Some(h) = iio::tilt_heading(a, m) {
                         state.props.heading = (h * 10.0).round() / 10.0 % 360.0;
@@ -567,7 +619,7 @@ impl Daemon {
                 }
             }
 
-            self.bus.publish(&state.props);
+            self.publish(state);
 
             let wake = match interval {
                 Some(dt) => {
@@ -643,7 +695,7 @@ impl Daemon {
             .await
             .map_err(|e| format!("loading the registry: {e}"))?;
         state.discover(hub).await?;
-        self.bus.publish(&state.props);
+        self.publish(state);
         loop {
             let mut sleep_ack = None;
             // Commands and signals first: under a steady stream of samples
@@ -671,18 +723,30 @@ impl Daemon {
 impl State {
     fn command(&mut self, c: Command) -> Option<async_channel::Sender<()>> {
         match c {
-            Command::Claim(kind, who) => {
-                self.claims.entry(kind).or_default().insert(who);
+            Command::Claim(kind, who, reply) => {
+                let holders = self.claims.entry(kind).or_default();
+                let starts = holders.is_empty();
+                holders.insert(who);
+                // After a while off, the device may be held any way: the
+                // claim returns with a reading taken now.
+                if kind == Kind::Orientation && starts && self.props.has_orientation {
+                    self.classifier.restart();
+                    self.first_reading.push(reply);
+                } else {
+                    self.replies.push(reply);
+                }
                 None
             }
             Command::Release(kind, who) => {
                 self.claims.entry(kind).or_default().remove(&who);
+                self.forget_unclaimed();
                 None
             }
             Command::Gone(who) => {
                 for holders in self.claims.values_mut() {
                     holders.remove(&who);
                 }
+                self.forget_unclaimed();
                 None
             }
             Command::Suspend(ack) => {
@@ -696,18 +760,72 @@ impl State {
         }
     }
 
+    /// Feeds one accelerometer reading, in the screen's frame, to the
+    /// orientation, and answers the claims waiting for one.
+    fn orient(&mut self, x: f32, y: f32, z: f32, ns: u64) {
+        if let Some(o) = self.classifier.feed(x, y, z, ns) {
+            self.props.orientation = o;
+        }
+        self.replies.append(&mut self.first_reading);
+    }
+
+    /// No claim waits for a reading no one holds a claim for.
+    fn forget_unclaimed(&mut self) {
+        if self
+            .claims
+            .get(&Kind::Orientation)
+            .is_none_or(BTreeSet::is_empty)
+        {
+            self.replies.append(&mut self.first_reading);
+        }
+    }
+
     /// The hub went away, and its sensors with it.
     fn lost(&mut self) {
+        // No reading comes before it is back.
+        self.replies.append(&mut self.first_reading);
         self.sensors.clear();
         self.step_count = None;
+        self.fusion = None;
+        self.fusion_at = None;
         self.refresh_has();
+    }
+
+    /// The sources a claim runs against this hub. The compass reads the
+    /// core's rotation vector where it has one, and runs the local fusion
+    /// over the physical sensors once the hub has said it has none; until
+    /// then it runs nothing.
+    fn sources(&self, kind: Kind) -> &'static [Source] {
+        match kind {
+            Kind::Compass if !self.has_rotation_vector() => {
+                if self.lacks_rotation_vector() {
+                    FUSION_SOURCES
+                } else {
+                    &[]
+                }
+            }
+            _ => sources(kind),
+        }
+    }
+
+    fn has_rotation_vector(&self) -> bool {
+        self.sensors
+            .get(&Source::RotationVector)
+            .is_some_and(|s| s.known())
+    }
+
+    /// The hub has answered, and has no rotation vector.
+    fn lacks_rotation_vector(&self) -> bool {
+        self.sensors
+            .get(&Source::RotationVector)
+            .is_some_and(|s| s.looked_up && !s.known())
     }
 
     /// Starts the claimed sensors that are ready and stops the rest.
     async fn sync(&mut self, hub: Hubs<'_>) {
         for source in Source::ALL {
             let claimed = Kind::ALL.into_iter().any(|kind| {
-                sources(kind).contains(&source)
+                self.sources(kind).contains(&source)
                     && self.claims.get(&kind).is_some_and(|c| !c.is_empty())
             });
             // The stand-in runs only once the hub has said it has no
@@ -717,7 +835,7 @@ impl State {
                 && !self
                     .sensors
                     .get(&Source::Light)
-                    .is_some_and(|s| s.attrs.is_some() && !s.available);
+                    .is_some_and(|s| s.looked_up && !s.available);
             let sensor = self.sensors.entry(source).or_default();
             if !sensor.known() {
                 continue;
@@ -765,6 +883,31 @@ impl State {
                 Source::Light if !sensor.on => self.props.light = -1.0,
                 _ => {}
             }
+        }
+        match (
+            !self.suspended
+                && self
+                    .claims
+                    .get(&Kind::Compass)
+                    .is_some_and(|c| !c.is_empty())
+                && self.lacks_rotation_vector(),
+            self.fusion.as_mut(),
+        ) {
+            (true, None) => {
+                self.fusion = Some(Fusion::new());
+                // The bias a past run fitted, until this one fits again.
+                if self.mag_accuracy == 0
+                    && let Some(b) = magcal::load()
+                {
+                    self.mag_bias = b;
+                    self.mag_accuracy = 1;
+                }
+            }
+            (false, Some(_)) => {
+                self.fusion = None;
+                self.fusion_at = None;
+            }
+            _ => {}
         }
     }
 
@@ -819,9 +962,14 @@ impl State {
                         handle: None,
                     }),
                     available: true,
+                    looked_up: true,
                     ..Sensor::default()
                 },
             );
+        }
+        // USF lists everything at once: what it did not list it lacks.
+        for source in Source::ALL {
+            self.sensors.entry(source).or_default().looked_up = true;
         }
         self.refresh_has();
         Ok(())
@@ -868,11 +1016,12 @@ impl State {
             };
             let sensor = self.sensors.entry(source).or_default();
             let uid = uids.first().copied();
-            if sensor.uid == uid {
+            if sensor.uid == uid && sensor.looked_up {
                 return;
             }
             *sensor = Sensor {
                 uid,
+                looked_up: true,
                 ..Sensor::default()
             };
             self.refresh_has();
@@ -921,6 +1070,22 @@ impl State {
                 [x, y, z, ..] => Reading::GyroBias([x, y, z]),
                 _ => return,
             },
+            // sns_cal_event: the bias (1), the compensation matrix (2) and
+            // the status (3), how well the core knows the bias.
+            (Source::MagCal, msg::CALIBRATION) => {
+                let accuracy = pb::field(&e.payload, 3)
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(3) as u8;
+                match floats()[..] {
+                    [x, y, z, ..] => Reading::MagBias([x, y, z], accuracy),
+                    _ => return,
+                }
+            }
+            (Source::Mag, msg::MEASUREMENT) => match floats()[..] {
+                [x, y, z, ..] => Reading::Mag([x, y, z]),
+                _ => return,
+            },
             (Source::RotationVector, msg::MEASUREMENT) => {
                 let accuracy = pb::field(&e.payload, 2)
                     .and_then(Value::as_u64)
@@ -952,14 +1117,93 @@ impl State {
         self.reading(reading, ssc_ns(e.timestamp));
     }
 
+    /// One step of the local fusion from whichever reading just came; the
+    /// filter keeps the last of each sensor between them. The magnetometer
+    /// takes no part while its calibration is unreliable. The step lands in
+    /// the heading properties, throttled as the core's rotation vector is.
+    fn fuse(
+        &mut self,
+        ns: u64,
+        accel: Option<[f32; 3]>,
+        gyro: Option<[f32; 3]>,
+        mag: Option<[f32; 3]>,
+    ) {
+        if let Some(a) = accel {
+            self.fusion_accel = a;
+        }
+        if let Some(g) = gyro {
+            self.fusion_gyro = g;
+        }
+        if let Some(m) = mag {
+            self.fusion_mag = m;
+        }
+        let dt = match self.fusion_at {
+            Some(last) => (ns.saturating_sub(last) as f64) / 1e9,
+            None => {
+                self.fusion_at = Some(ns);
+                return;
+            }
+        };
+        self.fusion_at = Some(ns);
+        let Some(fusion) = self.fusion.as_mut() else {
+            return;
+        };
+        let mag = if self.mag_accuracy > 0 {
+            self.fusion_mag
+        } else {
+            [0.0; 3]
+        };
+        fusion.update(self.fusion_gyro, self.fusion_accel, mag, dt as f32);
+        let (x, y, z, w) = fusion.quaternion();
+        let accuracy = self.mag_accuracy;
+        // The quaternion is already in the screen's frame.
+        let changed = accuracy != self.props.heading_accuracy;
+        if due(&mut self.heading_at, ns, HEADING_NS) || changed {
+            self.props.heading = (heading(x, y, z, w) * 10.0).round() / 10.0 % 360.0;
+            self.props.heading_accuracy = accuracy;
+        }
+    }
+
+    /// Takes steinerd's own fit of the magnetometer's bias.
+    fn calibrated(&mut self, fit: Result<magcal::Bias, magcal::Miss>) {
+        match fit {
+            Ok(b) => {
+                if b.accuracy != self.mag_accuracy || self.mag_miss.is_some() {
+                    eprintln!(
+                        "steinerd: magnetometer bias {:.1?} µT, field {:.1} µT, accuracy {}",
+                        b.centre, b.radius, b.accuracy
+                    );
+                }
+                self.mag_miss = None;
+                // A fit runs every 20 readings while the phone turns: write
+                // only when the centre has moved.
+                if b.accuracy >= 2
+                    && self
+                        .mag_saved
+                        .is_none_or(|s| magcal::dist(s, b.centre) >= magcal::MOVED)
+                {
+                    magcal::save(b.centre);
+                    self.mag_saved = Some(b.centre);
+                }
+                self.mag_bias = b.centre;
+                self.mag_accuracy = b.accuracy;
+            }
+            // Said once each time the reason changes, and only while
+            // nothing better is known.
+            Err(miss) if self.mag_accuracy <= 1 && self.mag_miss != Some(miss) => {
+                eprintln!("steinerd: magnetometer not calibrated yet: {miss:?}");
+                self.mag_miss = Some(miss);
+            }
+            Err(_) => {}
+        }
+    }
+
     /// Turns one reading, taken at `ns`, into the properties.
     fn reading(&mut self, reading: Reading, ns: u64) {
         match reading {
             Reading::Accel([x, y, z]) => {
                 let (x, y, z) = self.frame.vector(x, y, z);
-                if let Some(o) = self.classifier.feed(x, y, z, ns) {
-                    self.props.orientation = o;
-                }
+                self.orient(x, y, z, ns);
                 // Orientation runs the accelerometer too; its claimants
                 // must not be woken by readings they never asked for.
                 if self.claims.get(&Kind::Accel).is_some_and(|c| !c.is_empty())
@@ -967,15 +1211,42 @@ impl State {
                 {
                     self.props.acceleration = (x.into(), y.into(), z.into());
                 }
+                if self.fusion.is_some() {
+                    self.fuse(ns, Some([x, y, z]), None, None);
+                }
             }
             Reading::Gyro([x, y, z]) => {
+                let [bx, by, bz] = self.gyro_bias;
+                let (x, y, z) = self.frame.vector(x - bx, y - by, z - bz);
+                if self.fusion.is_some() {
+                    self.fuse(ns, None, Some([x, y, z]), None);
+                }
                 if due(&mut self.rotation_rate_at, ns, MOTION_NS) {
-                    let [bx, by, bz] = self.gyro_bias;
-                    let (x, y, z) = self.frame.vector(x - bx, y - by, z - bz);
                     self.props.rotation_rate = (x.into(), y.into(), z.into());
                 }
             }
             Reading::GyroBias(bias) => self.gyro_bias = bias,
+            Reading::Mag([x, y, z]) => {
+                if self.core_mag_accuracy == 0
+                    && self.fusion.is_some()
+                    && let Some(fit) = self.hard_iron.feed([x, y, z])
+                {
+                    self.calibrated(fit);
+                }
+                let [bx, by, bz] = self.mag_bias;
+                let (x, y, z) = self.mag_frame.vector(x - bx, y - by, z - bz);
+                if self.fusion.is_some() {
+                    self.fuse(ns, None, None, Some([x, y, z]));
+                }
+            }
+            Reading::MagBias(bias, accuracy) => {
+                self.core_mag_accuracy = accuracy;
+                // An empty mag_cal leaves steinerd's own fit in place.
+                if accuracy > 0 {
+                    self.mag_bias = bias;
+                    self.mag_accuracy = accuracy;
+                }
+            }
             Reading::Rotation([x, y, z, w], accuracy) => {
                 let changed = accuracy != self.props.heading_accuracy;
                 if due(&mut self.heading_at, ns, HEADING_NS) || changed {
@@ -1013,7 +1284,13 @@ impl State {
         self.props.has_proximity = has(Kind::Proximity);
         self.props.has_accel = has(Kind::Accel);
         self.props.has_gyro = has(Kind::Gyro);
-        self.props.has_compass = has(Kind::Compass);
+        self.props.has_compass = self
+            .sensors
+            .get(&Source::RotationVector)
+            .is_some_and(|s| s.available)
+            || (has(Kind::Accel)
+                && has(Kind::Gyro)
+                && self.sensors.get(&Source::Mag).is_some_and(|s| s.available));
         self.props.has_pressure = has(Kind::Pressure);
         self.props.has_steps = has(Kind::Steps);
         self.props.has_pickup = has(Kind::Pickup);
@@ -1033,29 +1310,9 @@ fn heading_accuracy(radians: Option<f32>) -> u8 {
     }
 }
 
-/// The heading of a rotation vector (x, y, z, w; the device's frame in the
-/// world's, east, north, up), in degrees clockwise from north: where the
-/// top edge points while the screen faces more up or down than sideways,
-/// else where the back points. Held as phones are, past 45 degrees from
-/// flat, both point the same way, so the switch does not jump.
-fn heading(x: f32, y: f32, z: f32, w: f32) -> f64 {
-    let (x, y, z, w) = (f64::from(x), f64::from(y), f64::from(z), f64::from(w));
-    // Columns of the rotation matrix: the device's y and z axes in the
-    // world's east, north and up.
-    let top = (2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z));
-    let back = (-2.0 * (x * z + y * w), -2.0 * (y * z - x * w));
-    let screen_up = 1.0 - 2.0 * (x * x + y * y);
-    let (east, north) = if screen_up.abs() >= std::f64::consts::FRAC_1_SQRT_2 {
-        top
-    } else {
-        back
-    };
-    east.atan2(north).to_degrees().rem_euclid(360.0)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::heading;
+    use crate::fusion::heading;
 
     /// A turn of `degrees` about `axis` as a rotation vector.
     fn turn(axis: [f32; 3], degrees: f32) -> (f32, f32, f32, f32) {
@@ -1100,9 +1357,10 @@ mod tests {
 
         let mut state = State::default();
         assert!(!state.suspended);
+        let (reply, _answered) = async_channel::bounded(1);
         assert!(
             state
-                .command(Command::Claim(Kind::Orientation, ":1.1".into()))
+                .command(Command::Claim(Kind::Orientation, ":1.1".into(), reply))
                 .is_none()
         );
 
@@ -1112,5 +1370,48 @@ mod tests {
 
         assert!(state.command(Command::Resume).is_none());
         assert!(!state.suspended);
+    }
+
+    #[test]
+    fn a_claim_that_starts_the_orientation_waits_for_its_first_reading() {
+        use super::{Command, State};
+        use crate::bus::Kind;
+        use crate::orientation::Orientation;
+
+        const G: f32 = 9.8;
+        let claim = |state: &mut State, kind, who: &str| {
+            let (reply, answered) = async_channel::bounded(1);
+            state.command(Command::Claim(kind, who.into(), reply));
+            answered
+        };
+        let mut state = State::default();
+        state.props.has_orientation = true;
+        state.orient(0.0, G, 0.0, 0);
+        state.command(Command::Release(Kind::Orientation, ":1.0".into()));
+
+        // Turned while the sensor was off.
+        let first = claim(&mut state, Kind::Orientation, ":1.1");
+        assert!(state.replies.is_empty());
+        // Another claim on a running sensor, and another sensor's, are
+        // answered with the next publication.
+        let second = claim(&mut state, Kind::Orientation, ":1.2");
+        let light = claim(&mut state, Kind::Light, ":1.1");
+        assert_eq!(state.replies.len(), 2);
+        state.orient(-G, 0.0, 0.0, 10_000_000);
+        assert_eq!(state.props.orientation, Orientation::LeftUp);
+        assert_eq!(state.replies.len(), 3);
+        for reply in state.replies.drain(..) {
+            reply.try_send(()).unwrap();
+        }
+        assert!(first.try_recv().is_ok() && second.try_recv().is_ok() && light.try_recv().is_ok());
+
+        // A release answers a claim still waiting.
+        state.command(Command::Release(Kind::Orientation, ":1.1".into()));
+        state.command(Command::Release(Kind::Orientation, ":1.2".into()));
+        let waiting = claim(&mut state, Kind::Orientation, ":1.3");
+        assert!(state.replies.is_empty());
+        state.command(Command::Gone(":1.3".into()));
+        assert_eq!(state.replies.len(), 1);
+        drop(waiting);
     }
 }

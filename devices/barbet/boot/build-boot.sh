@@ -1,12 +1,13 @@
 #!/bin/sh
 # Build the Pixel 5a's own build of linux-perpetua and its boot image: the
 # kernel, then the filesystem image/boot-tail packs with its modules, the
-# firmware that overrides linux-firmware's and tail/. The boot userspace is
+# firmware the image does not carry and tail/. The boot userspace is
 # the legacy-lz4 ramdisk image/init-boot writes for a phone that keeps it in
 # boot; no device access.
-# Usage: build-boot.sh N [--name NAME] [BUILD-OPTIONS...]
+# Usage: build-boot.sh N [--name NAME] [--dev-access] [--rescue] [BUILD-OPTIONS...]
 #   (release <version>-devicesN-barbet, built unless it exists; writes the
-#   vault's boot/boot-NAME.img, NAME defaulting to N)
+#   vault's boot/boot-NAME.img, NAME defaulting to N). --dev-access and
+#   --rescue go to image/init-boot, the rest to devices-build.
 set -eu
 N=${1:?number}
 shift
@@ -15,6 +16,15 @@ if [ "${1:-}" = --name ]; then
 	NAME=${2:?name}
 	shift 2
 fi
+# init-boot's own options, wherever they stand; the rest stay in "$@".
+INIT_BOOT=
+for arg; do
+	shift
+	case $arg in
+	--dev-access | --rescue) INIT_BOOT="$INIT_BOOT $arg" ;;
+	*) set -- "$@" "$arg" ;;
+	esac
+done
 P=${PERPETUA_BUILD:-/mnt/development/denial-os/linux-perpetua-build}
 V=${PHONEWAVE_VAULT:-/mnt/development/denial-os/device-vault}/barbet
 K=${PHONEWAVE_KERNEL:-/mnt/development/denial-os/linux-perpetua}
@@ -46,8 +56,11 @@ VENDOR_FW=$V/firmware/tail
 FW=$T/device/firmware
 ADSP=$FW/qcom/sm7250/google/barbet/adsp
 ATH=$FW/ath10k/WCN3990/hw1.0
-mkdir -p "$ADSP" "$ATH/barbet" "$FW/qca"
+CDSP=$FW/qcom/sm7250/google/barbet/cdsp
+mkdir -p "$ADSP" "$CDSP" "$ATH/barbet" "$FW/qca"
 install -m644 "$VENDOR_FW/adsp.mdt" "$VENDOR_FW"/adsp.b* "$ADSP/"
+# The compute DSP, which phone.conf's remoteproc-start= starts.
+install -m644 "$VENDOR_FW/cdsp.mdt" "$VENDOR_FW"/cdsp.b* "$CDSP/"
 # tqftpserv scans every remoteproc's firmware folder, so the WLAN firmware
 # the modem asks for is found beside the ADSP's files.
 install -m644 "$VENDOR_FW/wlanmdsp.mbn" "$ADSP/wlanmdsp.mbn"
@@ -58,10 +71,21 @@ install -m644 "$VENDOR_FW"/rt5514p_dsp_fw*.bin "$FW/"
 # The WCN3990 patch and NVM.
 install -m644 "$VENDOR_FW/crbtfw32.tlv" "$VENDOR_FW/crnv32.bin" \
 	"$VENDOR_FW/crnv32u.bin" "$FW/qca/"
+# The image carries no linux-firmware, so the tail holds every file the
+# kernel asks for. The GPU's microcode and the board's zap shader: without
+# them the GPU does not start and Denial has no screen.
+mkdir -p "$FW/qcom"
+install -m644 "$VENDOR_FW/a650_sqe.fw" "$VENDOR_FW/a650_gmu.bin" \
+	"$VENDOR_FW/a620_zap.mdt" "$VENDOR_FW"/a620_zap.b0? "$FW/qcom/"
+# The IPA's GSI firmware, which the IPA driver loads itself; without it the
+# driver does not probe.
+install -m644 "$VENDOR_FW/ipa_fws.mdt" "$VENDOR_FW/ipa_fws.elf" \
+	"$VENDOR_FW"/ipa_fws.b0? "$FW/qcom/sm7250/google/barbet/"
+# ath10k's firmware, the API-5 descriptor of the firmware the modem runs.
+install -m644 "$VENDOR_FW/firmware-5.bin" "$ATH/firmware-5.bin"
 # ath10k's board file, built from the phone's own calibration, under the
 # board name the device tree sets. ath10k asks for hw1.0/barbet/<file> first
-# and falls back to hw1.0/<file>, where the image's linux-firmware copy of
-# firmware-5.bin serves.
+# and falls back to hw1.0/<file>, where firmware-5.bin is.
 python3 - "$VENDOR_FW/bdwlan-barbet.bin" "$ATH/barbet/board-2.bin" <<'PY'
 import struct
 import sys
@@ -87,7 +111,8 @@ install -m644 "$VENDOR_FW/bdwlan-barbet.bin" "$ATH/barbet/board.bin"
 "$HERE/../../../image/boot-tail" "$OUT" "$T/device" "$T/tail.erofs"
 # The phone keeps its ramdisk in boot, so the shared early userspace is
 # written as the legacy-lz4 ramdisk image/boot-tail does not carry.
-"$HERE/../../../image/init-boot" "$T/ramdisk.lz4" --ramdisk
+# shellcheck disable=SC2086 # init-boot's options, split on purpose
+"$HERE/../../../image/init-boot" "$T/ramdisk.lz4" --ramdisk $INIT_BOOT
 
 mkdir -p "$V/boot"
 cd "$V/boot"

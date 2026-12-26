@@ -3,7 +3,6 @@ base
 archlinuxarm-keyring
 sudo
 openssh
-networkmanager
 wpa_supplicant
 iw
 wireless-regdb
@@ -20,6 +19,9 @@ polkit
 upower
 denial
 denial-flutter-engine
+# The AppStream catalog: names and icons for the apps in Packages, Denial's
+# store.
+archlinux-appstream-data
 noto-fonts-emoji
 xorg-xwayland
 kitty

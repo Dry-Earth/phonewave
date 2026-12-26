@@ -34,9 +34,8 @@ holds what is not public:
   `gmu_gen70000.bin` and `a730_zap.mbn`, laid out as the tail's `firmware/`,
   from the phone's vendor partition. The build stops without them.
 
-The speakers' topology is built from `audio/` with a checkout of
-[linux-msm/audioreach-topology](https://github.com/linux-msm/audioreach-topology)
-at `~/.cache/phonewave/src/audioreach-topology`.
+The speakers' topology is built from `audio/` with Phonewave's AudioReach
+macros, `services/audio/topology`.
 
     boot/build-boot.sh RELEASE boot-pong.img
 
@@ -64,7 +63,7 @@ calibration and radio data.
   (`boot/tail/stock-firmware.conf`); the GPU's zap shader sits beside them,
   in `qcom/sm8475/pong`.
 - Sensors run on the SLPI, whose FastRPC node is `fastrpc-sdsp`:
-  `boot/tail/` starts hexagonrpcd on it with the stock configuration, which
+  `boot/tail/` turns on `hexagonrpcd@sdsp.service` with the stock configuration, which
   `stock-sensors` takes from the slot that holds the phone's Android vendor.
   The screen's top is the sensors' default `+y`.
 - dmail brings the modem up from `boot/tail/dmail/device.toml`. The `[data]`

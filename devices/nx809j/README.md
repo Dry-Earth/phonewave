@@ -17,7 +17,9 @@ Private inputs live in the vault,
 `${PHONEWAVE_VAULT:-/mnt/development/denial-os/device-vault}/nx809j`:
 record.md, the add-device record; boot/ the built images and the devices231
 boot image they take their header from; firmware/tail/ the firmware the tail
-carries, laid out as its firmware/; backups/ this unit's partition copies
+carries, laid out as its firmware/, except the Wi-Fi program (`amss.bin`,
+`aux_ucode.bin`, `m3.bin`), which build-boot.sh takes from the Pad 4's
+(`iceland/firmware/tail`); backups/ this unit's partition copies
 (`backups/manifest.json`), the old root (nx809j-before-image-20261106) and
 Android's storage (droidloom-20261109, a `phone-backup`), Denial's wallpaper
 and appearance settings (denial-appearance-20261109, a tar of the files
@@ -56,6 +58,14 @@ resets the phone before SSH starts: hold a volume key from the boot logo
 to stop in the rescue, then `fastboot flash boot boot-NNN.img` (a known-good
 release from the vault) and `fastboot reboot`. If nothing boots, the
 partitions are restored over EDL.
+
+Packages writes the same two partitions for a user, through
+`services/boot/phonewave-boot`: the running slot's `boot` or `init_boot`,
+never `_b`, and only what the signed list offers for nx809j. Its
+`device.toml` says `bootloader = false`, so Packages warns that a startup
+which never runs needs EDL. The kept image (`/var/lib/phonewave-boot/previous/`)
+goes back from Packages, from the rescue (Volume Up twice for the kernel,
+Volume Down twice for the init_boot) or with `fastboot oem restore`.
 
 ## Switching slots
 
@@ -146,13 +156,12 @@ name does not load here. To refresh it, read it from the booted slot's
 ## Audio
 
 The ADSP's audio graphs are the topology `qcom/kaanapali/Nubia-NX809J-tplg.bin`,
-built from `audio/topology/Nubia-NX809J.m4` (Linaro's audioreach-topology
-templates at 592149f, in `audioreach/` and `util/`). `boot/build-boot.sh`
-builds it so for every boot image; the vault's copy is the shipped one:
+built from `audio/topology/Nubia-NX809J.m4` with Phonewave's AudioReach
+macros (`services/audio/topology`). `boot/build-boot.sh` builds it so for
+every boot image; the vault's copy is the shipped one:
 
 ```
-T=devices/nx809j/audio/topology
-m4 -I $T $T/Nubia-NX809J.m4 > Nubia-NX809J.conf
+m4 -I services/audio/topology devices/nx809j/audio/topology/Nubia-NX809J.m4 > Nubia-NX809J.conf
 alsatplg -c Nubia-NX809J.conf -o Nubia-NX809J-tplg.bin
 ```
 
@@ -258,7 +267,7 @@ core: lsm6dsv accelerometer and gyroscope, stk3a7x light and proximity,
 ak0991x magnetometer, through the core's AKM rotation vector for the
 compass. The ADSP reads its sensor
 configuration from the host when it starts, so the tail turns on
-`hexagonrpcd.service` (services/sensors/hexagonrpcd), which serves it from
+`hexagonrpcd@adsp.service` (services/sensors/hexagonrpcd), which serves it from
 the stock `vendor_b` and persist, copied at each start, read-only.
 `steinerctl list accel proximity ambient_light` shows the three sensors.
 
@@ -294,8 +303,8 @@ contact and the warm worker, and points at the signed app,
 `firmware/goodix/goodixfp64.elf`, which
 `services/fingerprint/goodix/build.py --assemble-only` assembles from the
 stock `vendor_firmware_mnt`. `denial/fingerprint.json` places the mark. The
-tail also turns on the Goodix PIN and secure storage units, with fprintd's
-`70-goodix.conf` drop-in.
+tail's `phone.conf` also turns on the Goodix PIN and secure storage units,
+which fprintd then requires.
 
 | Path | What |
 |---|---|
@@ -322,6 +331,17 @@ Gatekeeper can verify an enrollment challenge while the sensor is active.
 Secure storage writes where stock does, the package's default, with the
 rollback limitation in Partitions; persist was saved to the vault again on
 2026-11-06, before the first such write.
+
+PIN and encryption: the tail's `keymint=qcom` turns on, beside Droidloom's
+`qcom-keymint`, the disk-key KeyMint for this phone's OneKeyMint
+(`qcom-onekm-keymint-setup.service`, `qcom-onekm-keymint-disk.socket`,
+services/keymint/disk-keymint). It never sets the OS and patch levels, so
+Android's Keystore keys keep the ones Droidloom gives. The home, Droidloom's
+data and the phone's own folders are encrypted under the PIN's key
+(services/encryption); the root needs `encrypt,stable_inodes` and mounts
+`inlinecrypt`. Droidloom's data holds two large games here: before a
+`migrate` of it, set their folders aside on the same filesystem and copy
+them back after `finish`, since `migrate` keeps a whole plain copy.
 
 The phone's fingerprint runtime uses native executables from the package.
 The Python scripts in the development checkout assemble the signed app and

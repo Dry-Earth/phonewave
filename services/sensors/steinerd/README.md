@@ -30,6 +30,12 @@ sensor hub and nothing more.
   orientation and heading into the screen's frame with it; `steinerctl raw`
   shows the core's own. To find it, stand the phone upright and read
   `steinerctl raw accel 25`: the axis near +9.8 is the one.
+- Where the core passes the magnetometer on in other axes than the
+  accelerometer's, `steinerd/mag-top` names the magnetometer's top axis the
+  same way (`top`'s without the file). To find it, lay the phone flat with
+  its top edge to magnetic north: in `steinerctl raw mag 25`, less the bias
+  steinerd logs, whichever of x and y reads the larger size is the axis,
+  with the sign it reads (x at -40 µT is `-x`).
 
 `steinerctl list` shows what the core offers. If it lists only platform
 sensors (`steinerctl list registry timer` answers, `accel` says none), the
@@ -46,7 +52,7 @@ the registry file says what to load:
 cdt 0x36100
 mlb -1
 script oriole_dvt.reg
-calibration /run/trusty/persist/sensors/registry/lsm6dsr_accel_fac_cal.reg
+calibration /run/persist/sensors/registry/lsm6dsr_accel_fac_cal.reg
 ```
 
 `cdt` and `mlb` are the board numbers the stock HAL takes from the
@@ -57,9 +63,8 @@ loads them every time the AoC starts, then waits for the sensor list to
 settle.
 
 The AoC's `com.google.usf` rpmsg service reaches steinerd as
-`/dev/aoc-usf`: `70-steinerd-usf.rules` binds it to `rpmsg_char`. The unit's
-`PrivateDevices=` hides that device, so the boot image's tail lets it
-through with a drop-in. When the AoC stops, steinerd reports the sensors
+`/dev/aoc-usf`: `70-steinerd-usf.rules` binds it to `rpmsg_char`, the one
+device class the unit lets steinerd open. When the AoC stops, steinerd reports the sensors
 gone and waits for it to come back. USF's gyroscope is calibrated already,
 so there is no `gyro_cal` there; its rotation vector gives the heading's
 accuracy in radians, which steinerd reports as `HeadingAccuracy`: 3 within
@@ -125,7 +130,10 @@ changes with `PropertiesChanged`.
 
 Orientation comes from the accelerometer at its lowest rate. Lying flat keeps
 the last orientation; a new one must hold for 300 ms, and near a diagonal the
-current one wins by 15 degrees.
+current one wins by 15 degrees. A claim that starts the orientation returns
+once the sensor's first reading is published, as iio-sensor-proxy's does, at
+most 250 ms later: that reading counts at once, since the device may be held
+any way after a while with the sensor off.
 
 Each sensor runs at the lowest rate it offers, but the core streams a
 physical sensor at its fastest client's rate, 100 Hz or more while the
@@ -138,7 +146,15 @@ comes from the core's rotation vector (`rotv`), which fuses the
 accelerometer, gyroscope and magnetometer and calibrates the magnetometer
 itself. The raw magnetometer is no use for a compass: the phone's own
 magnets put hundreds of µT on it. Its accuracy rises once the phone has been
-turned about in a figure 8.
+turned about in a figure 8. Where the core has no `rotv` (the Pixel 5a's
+SM7250, whose sensor firmware never fused, and whose stock Android fused in
+its own sensor HAL instead), steinerd fuses the same three sensors itself, a
+Mahony filter that trusts the magnetometer only as far as its calibration
+and refuses readings the phone's radios have shoved aside. Where `mag_cal`
+never learns the bias either (the Pixel 5a's sends one empty event), steinerd
+fits it: half a minute of turning the phone every way gives a sphere whose
+centre is the bias, and the bias is kept in `/var/lib/steinerd/mag-bias` for
+the next start.
 
 Never start an on-change sensor (`steinerctl list` says which) at a rate:
 the core takes it as a fatal error and the ADSP restarts, which took the
