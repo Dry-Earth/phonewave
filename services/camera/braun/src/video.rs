@@ -35,7 +35,7 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Where ffmpeg writes the MP4 before it is copied to the client's file:
 /// a disk-backed temporary directory when there is one, so long recordings
 /// do not sit in RAM.
-const TEMP_DIRS: [&str; 2] = ["/var/tmp", "/tmp"];
+const TEMP_DIRS: [&str; 2] = ["/var/cache/braun", "/tmp"];
 static NEXT_RECORDING: AtomicU64 = AtomicU64::new(1);
 
 /// What a recording asks for, after zero fields took the defaults.
