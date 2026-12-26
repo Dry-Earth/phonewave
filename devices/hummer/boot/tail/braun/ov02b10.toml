@@ -9,8 +9,8 @@ rotation = 90
 # for rear cameras beyond the main camera's 1x/2x buttons.
 zoom = 2.5
 
-# Stock Oplus CTEMPWB table (awb_parameter_hummer*.bin +0x6e60),
-# original per-CCT WB pre-gain converted to neutral raw ratios rg=1/R, bg=1/B.
+# Same stock CTEMPWB table converted to neutral raw ratios (rg=1/R, bg=1/B)
+# so AWB can project measured raw ratios onto the stock illuminant curve.
 [[locus]]
 ct = 1500.0
 rg = 1.355
@@ -55,6 +55,53 @@ bg = 0.974
 ct = 12000.0
 rg = 0.4168
 bg = 1.2424
+
+# Stock Oplus CTEMPWB table (awb_parameter_hummer*.bin +0x6e60) as direct
+# R/G and B/G gains; braun interpolates these linearly in CCT.
+[[wb]]
+ct = 1500.0
+r = 0.738
+b = 2.2075
+
+[[wb]]
+ct = 2350.0
+r = 0.8881
+b = 1.8519
+
+[[wb]]
+ct = 2856.0
+r = 1.0204
+b = 1.7241
+
+[[wb]]
+ct = 3800.0
+r = 1.25
+b = 1.529
+
+[[wb]]
+ct = 4200.0
+r = 1.3495
+b = 1.5873
+
+[[wb]]
+ct = 5000.0
+r = 1.4993
+b = 1.2165
+
+[[wb]]
+ct = 6500.0
+r = 1.6667
+b = 1.1442
+
+[[wb]]
+ct = 7500.0
+r = 1.7668
+b = 1.0267
+
+[[wb]]
+ct = 12000.0
+r = 2.3992
+b = 0.8049
 
 # CCM table from stock com.qti.tuned cc13_ofe_v2 (lux-index band x CCT).
 [[ccm]]

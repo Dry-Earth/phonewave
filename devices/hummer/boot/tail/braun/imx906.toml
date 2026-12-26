@@ -7,8 +7,8 @@ role = "main"
 travel = [0, 1023]
 start = 511
 
-# Stock Oplus CTEMPWB table (awb_parameter_hummer*.bin +0x6e60),
-# original per-CCT WB pre-gain converted to neutral raw ratios rg=1/R, bg=1/B.
+# Same stock CTEMPWB table converted to neutral raw ratios (rg=1/R, bg=1/B)
+# so AWB can project measured raw ratios onto the stock illuminant curve.
 [[locus]]
 ct = 1500.0
 rg = 1.1959
@@ -53,6 +53,53 @@ bg = 0.7604
 ct = 12000.0
 rg = 0.2708
 bg = 0.8882
+
+# Stock Oplus CTEMPWB table (awb_parameter_hummer*.bin +0x6e60) as direct
+# R/G and B/G gains; braun interpolates these linearly in CCT.
+[[wb]]
+ct = 1500.0
+r = 0.8362
+b = 4.7044
+
+[[wb]]
+ct = 2200.0
+r = 1.1821
+b = 3.1157
+
+[[wb]]
+ct = 2700.0
+r = 1.4702
+b = 2.6314
+
+[[wb]]
+ct = 4000.0
+r = 1.8151
+b = 2.1666
+
+[[wb]]
+ct = 4150.0
+r = 2.0202
+b = 2.381
+
+[[wb]]
+ct = 5000.0
+r = 2.2676
+b = 1.6948
+
+[[wb]]
+ct = 6500.0
+r = 2.6314
+b = 1.4479
+
+[[wb]]
+ct = 7500.0
+r = 2.974
+b = 1.3151
+
+[[wb]]
+ct = 12000.0
+r = 3.6928
+b = 1.1259
 
 # CCM table from stock com.qti.tuned cc13_ofe_v2 (lux-index band x CCT).
 [[ccm]]

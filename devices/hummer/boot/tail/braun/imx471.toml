@@ -1,8 +1,8 @@
 # OnePlus Ace 5 Pro (hummer) front camera: Sony IMX471, fixed focus.
 # Colour is the module's stock tuning (com.qti.tuned.hummerFront.bin).
 
-# Stock Oplus CTEMPWB table (awb_parameter_hummer*.bin +0x6e60),
-# original per-CCT WB pre-gain converted to neutral raw ratios rg=1/R, bg=1/B.
+# Same stock CTEMPWB table converted to neutral raw ratios (rg=1/R, bg=1/B)
+# so AWB can project measured raw ratios onto the stock illuminant curve.
 [[locus]]
 ct = 1500.0
 rg = 1.2979
@@ -47,6 +47,53 @@ bg = 0.8042
 ct = 12000.0
 rg = 0.4172
 bg = 1.3063
+
+# Stock Oplus CTEMPWB table (awb_parameter_hummer*.bin +0x6e60) as direct
+# R/G and B/G gains; braun interpolates these linearly in CCT.
+[[wb]]
+ct = 1500.0
+r = 0.7705
+b = 5.4361
+
+[[wb]]
+ct = 2350.0
+r = 1.0307
+b = 3.2926
+
+[[wb]]
+ct = 2850.0
+r = 1.2901
+b = 2.6667
+
+[[wb]]
+ct = 3800.0
+r = 1.8076
+b = 1.9913
+
+[[wb]]
+ct = 4180.0
+r = 2.0593
+b = 2.3141
+
+[[wb]]
+ct = 5000.0
+r = 1.9636
+b = 1.6797
+
+[[wb]]
+ct = 6500.0
+r = 2.2655
+b = 1.4438
+
+[[wb]]
+ct = 7500.0
+r = 2.2883
+b = 1.2435
+
+[[wb]]
+ct = 12000.0
+r = 2.3967
+b = 0.7655
 
 # CCM table from stock com.qti.tuned cc13_ofe_v2 (lux-index band x CCT).
 [[ccm]]

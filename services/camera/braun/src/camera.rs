@@ -184,6 +184,15 @@ pub struct Shading {
     pub lux: Option<[f32; 2]>,
 }
 
+/// Original Oplus CTEMPWB entry: white balance gains R/G and B/G by CCT.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WbGain {
+    pub ct: f32,
+    pub r: f32,
+    pub b: f32,
+}
+
 /// Stock look (saturation scale and hue turn in degrees) at a colour
 /// temperature, approximating the DNG ProfileHueSatMap for that illuminant.
 #[derive(Clone, Debug, Deserialize)]
@@ -219,6 +228,9 @@ pub struct Colour {
     /// Stock hue/saturation look by colour temperature; empty keeps the
     /// generic look.
     pub looks: Vec<Look>,
+    /// Stock CTEMPWB gains by CCT; when present, white balance uses these
+    /// directly instead of inverting the locus.
+    pub wb: Vec<WbGain>,
 }
 
 impl Colour {
@@ -235,6 +247,7 @@ impl Colour {
             shading: Vec::new(),
             finish: Vec::new(),
             looks: Vec::new(),
+            wb: Vec::new(),
         }
     }
 }

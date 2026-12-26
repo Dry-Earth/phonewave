@@ -150,7 +150,7 @@ impl Rendering {
     pub fn neutral(colour: &Colour) -> Self {
         let ct = SHOWN_CT;
         Self {
-            wb: [2.0, 1.0, 1.6],
+            wb: wb_gain_at(colour, ct).unwrap_or([2.0, 1.0, 1.6]),
             ccm: {
                 let (sat, hue) = look_at(colour, ct);
                 look(ccm_at(colour, ct, 500.0), sat, hue)
@@ -1430,8 +1430,12 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
     let mired = 1e6 / rendering.light;
     rendering.light = 1e6 / (mired + (1e6 / light - mired) * AWB_SPEED);
     rendering.ct = shown_ct(rendering.light);
-    let (rg, bg) = locus_at(colour, rendering.ct);
-    rendering.wb = [1.0 / rg, 1.0, 1.0 / bg];
+    if let Some(wb) = wb_gain_at(colour, rendering.ct) {
+        rendering.wb = wb;
+    } else {
+        let (rg, bg) = locus_at(colour, rendering.ct);
+        rendering.wb = [1.0 / rg, 1.0, 1.0 / bg];
+    }
     let (sat, hue) = look_at(colour, rendering.ct);
     rendering.ccm = look(ccm_at(colour, rendering.ct, lux), sat, hue);
 }
@@ -1445,6 +1449,31 @@ fn shown_ct(light: f32) -> f32 {
     }
     let (from, to) = (1e6 / light, 1e6 / SHOWN_CT);
     1e6 / (from + (to - from) * KEEP_WARM)
+}
+
+/// Stock CTEMPWB white balance gains at `ct` kelvin, linearly interpolated
+/// in colour temperature as the original Oplus AWB does (clamped at the
+/// table ends). `None` when the calibration has no CTEMPWB table.
+fn wb_gain_at(colour: &Colour, ct: f32) -> Option<[f32; 3]> {
+    let table = &colour.wb;
+    if table.len() < 2 {
+        return table.first().map(|w| [w.r, 1.0, w.b]);
+    }
+    if ct <= table[0].ct {
+        return Some([table[0].r, 1.0, table[0].b]);
+    }
+    if ct >= table[table.len() - 1].ct {
+        let last = &table[table.len() - 1];
+        return Some([last.r, 1.0, last.b]);
+    }
+    let upper = table.iter().position(|w| w.ct >= ct)?;
+    let (a, b) = (&table[upper - 1], &table[upper]);
+    let t = ((ct - a.ct) / (b.ct - a.ct)).clamp(0.0, 1.0);
+    Some([
+        a.r + (b.r - a.r) * t,
+        1.0,
+        a.b + (b.b - a.b) * t,
+    ])
 }
 
 /// The grey of the locus at `ct` kelvin, interpolated in mired.
