@@ -70,6 +70,8 @@ pub enum Request {
     },
     /// Finish the recording: the file is complete when `Recorded` answers.
     RecordStop,
+    /// Manual exposure as `(exposure_us, analogue_gain)`, or `None` for auto.
+    Exposure(Option<(f32, f32)>),
 }
 
 /// What braun says.
@@ -186,6 +188,16 @@ impl Request {
                 }
             }
             Request::RecordStop => out.push(9),
+            Request::Exposure(None) => {
+                out.push(10);
+                out.push(0);
+            }
+            Request::Exposure(Some((exposure_us, gain))) => {
+                out.push(10);
+                out.push(1);
+                out.extend_from_slice(&exposure_us.to_le_bytes());
+                out.extend_from_slice(&gain.to_le_bytes());
+            }
         }
         out
     }
@@ -216,6 +228,11 @@ impl Request {
                 bitrate_kbps: reader.u32()?,
             },
             9 => Request::RecordStop,
+            10 => match reader.take::<1>()?[0] {
+                0 => Request::Exposure(None),
+                1 => Request::Exposure(Some((reader.f32()?, reader.f32()?))),
+                _ => return None,
+            },
             _ => return None,
         })
     }
@@ -590,6 +607,8 @@ mod tests {
                 bitrate_kbps: 12000,
             },
             Request::RecordStop,
+            Request::Exposure(None),
+            Request::Exposure(Some((16_000.0, 2.0))),
         ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }
