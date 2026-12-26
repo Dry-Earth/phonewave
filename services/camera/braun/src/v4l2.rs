@@ -172,6 +172,7 @@ pub struct Range {
     pub min: i64,
     pub max: i64,
     pub step: i64,
+    pub default: i64,
 }
 
 fn query(file: &File, id: u32) -> io::Result<QueryExtCtrl> {
@@ -189,6 +190,7 @@ pub fn range(file: &File, id: u32) -> io::Result<Range> {
         min: query.minimum,
         max: query.maximum,
         step: query.step.max(1) as i64,
+        default: query.default_value,
     })
 }
 

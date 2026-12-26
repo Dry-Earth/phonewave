@@ -542,21 +542,30 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
     let line_us = sensor_profile.line_us.unwrap_or_else(|| {
         (format.width as f32 + hblank as f32) / pixel_rate as f32 * 1e6
     });
+    let vblank_range = v4l2::range(&sensor, cid::VBLANK).ok();
     let vblank_now = v4l2::value(&sensor, cid::VBLANK)
         .ok()
         .map_or(0, |value| value.max(0) as u32);
-    let vblank_max = v4l2::range(&sensor, cid::VBLANK)
-        .ok()
-        .map_or(vblank_now, |range| range.max.max(0) as u32);
-    let max_lines = exposure.max.max(1) as u32;
+    // The control's default is the sensor's own blanking; the current
+    // value may be left over from an earlier long exposure or another app.
+    let vblank_default = vblank_range
+        .as_ref()
+        .map_or(vblank_now, |range| range.default.max(0) as u32);
+    let vblank_max = vblank_range
+        .as_ref()
+        .map_or(vblank_default, |range| range.max.max(0) as u32);
+    // The exposure range follows the current blanking; bring it back to the
+    // default before taking the sensor's real line ceiling.
+    let blanking_extra = vblank_now.saturating_sub(vblank_default) as i64;
+    let max_lines = exposure.max.saturating_sub(blanking_extra).max(exposure.min).max(1) as u32;
     let still_cap = (150_000.0 / line_us).max(1.0) as u32;
     let max_lines_still = max_lines
-        .saturating_add(vblank_max.saturating_sub(vblank_now))
+        .saturating_add(vblank_max.saturating_sub(vblank_default))
         .min(still_cap.max(max_lines));
     let preview_cap = (33_000.0 / line_us).max(1.0) as u32;
     let max_lines_preview = max_lines.max(
         preview_cap
-            .min(max_lines.saturating_add(vblank_max.saturating_sub(vblank_now)))
+            .min(max_lines.saturating_add(vblank_max.saturating_sub(vblank_default)))
             .min(max_lines_still),
     );
     Ok(Camera {
@@ -580,7 +589,7 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         min_lines: exposure.min.max(1) as u32,
         max_lines,
         max_lines_preview,
-        vblank_default: vblank_now,
+        vblank_default,
         vblank_max,
         max_lines_still,
         line_step: exposure.step.max(1) as u32,
