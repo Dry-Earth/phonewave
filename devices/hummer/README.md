@@ -101,12 +101,23 @@ the mainline driver; `bdwlan.eXX` are per-board variants of the reference
 (`device-vault/hummer/stock/boot_b-template.img` from the original ColorOS
 `boot_b`, firmware/tail, boot output) and `image/boot-tail`.
 
+The four per-camera calibration files (`imx906.toml`, `imx355.toml`,
+`ov02b10.toml`, `imx471.toml`) contain stock-derived private tuning data and
+are not stored in this public repository. They live in the private
+`Dry-Earth/hummer-ace5pro-tuning` repository under `camera/toml/` and are
+injected into the boot tail at build time: `build-boot.sh` uses
+`HUMMER_TUNING_DIR` when set, otherwise shallow-clones the private repository
+from `HUMMER_TUNING_REPO` (default
+`git@github.com:Dry-Earth/hummer-ace5pro-tuning.git`) using the caller's git
+credentials.
+
 The `.github/workflows/hummer.yml` workflow of the linux-perpetua fork also
 packs the tail into the `linux-perpetua-hummer-<sha>` artifact
-(`release/tail.erofs`): it checks out this repository's `hummer` branch and
-runs `phonewave/image/boot-tail release/devices-1-hummer
-phonewave/devices/hummer/boot/tail release/tail.erofs`, so everything the
-tail carries is in `boot/tail/` and nothing is fetched from the vault.
+(`release/tail.erofs`): it checks out this repository's `hummer` branch, adds
+the calibrations from the private tuning repository (using the
+`HUMMER_TUNING_TOKEN` Actions secret), and runs
+`phonewave/image/boot-tail release/devices-1-hummer
+phonewave/devices/hummer/boot/tail release/tail.erofs`.
 Locally, pack the boot image from the artifact's `Image` and `tail.erofs`
 with the stock template:
 

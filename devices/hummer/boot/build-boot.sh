@@ -29,6 +29,23 @@ T=$(mktemp -d)
 trap 'rm -rf $T' EXIT
 mkdir $T/device
 cp -a $HERE/tail/. $T/device/
+# The four per-camera calibrations are stock-derived private tuning data.
+# They live in the private repository Dry-Earth/hummer-ace5pro-tuning
+# (camera/toml/), never in this public tree. Set HUMMER_TUNING_DIR to an
+# existing checkout, or let this clone the private repository with the
+# caller's git credentials (or HUMMER_TUNING_REPO).
+TUNING_DIR=${HUMMER_TUNING_DIR:-}
+if [[ -z $TUNING_DIR ]]; then
+  TUNING_REPO=${HUMMER_TUNING_REPO:-git@github.com:Dry-Earth/hummer-ace5pro-tuning.git}
+  TUNING_DIR=$T/tuning
+  git clone --depth 1 --quiet "$TUNING_REPO" "$TUNING_DIR"
+fi
+[[ -d $TUNING_DIR/camera/toml ]] || {
+  echo "build-boot: $TUNING_DIR/camera/toml not found (set HUMMER_TUNING_DIR or HUMMER_TUNING_REPO)" >&2
+  exit 1
+}
+mkdir -p $T/device/braun
+cp -a "$TUNING_DIR"/camera/toml/*.toml $T/device/braun/
 # All the firmware the tail carries is in tail/firmware/ at the names the
 # kernel asks for: the GPU microcode and the board's zap shader
 # (qcom/gen80000_*), the WCN7860 Wi-Fi firmware (ath12k/WCN7860/hw2.0) and
