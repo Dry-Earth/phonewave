@@ -18,11 +18,12 @@ use async_signal::Signals;
 use futures_lite::{StreamExt, future};
 
 use crate::bus::{self, Bus, Command, Error, LocationProps, ModemProps, Reply, now};
-use crate::config::{self, Device, Settings};
+use crate::config::{self, Device, Qmap, Settings};
 use crate::ims::{self, Registration};
 use crate::netlink::{self, Netlink, RouteWatch};
+use crate::phonebook::Phonebook;
 use crate::qmi::{self, Client, Message, service};
-use crate::qrtr::{self, Addr, Event as QrtrEvent, Lookup, Service};
+use crate::qrtr::{Addr, Event as QrtrEvent, Lookup, Service};
 use crate::sim::{self, Pin};
 use crate::sms::store::Store;
 use crate::sms::{pdu, wms};
@@ -48,6 +49,8 @@ const READY_WAIT: Duration = Duration::from_secs(20);
 /// This many modem crashes within `CRASH_WINDOW` and dmail gives up.
 const CRASH_LIMIT: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
+/// Where the kernel lists remote processors.
+const REMOTEPROC: &str = "/sys/class/remoteproc";
 const LINK: &str = "rmnet_data0";
 const MUX_ID: u8 = 1;
 const ROUTE_METRIC: u32 = 10000;
@@ -94,6 +97,8 @@ enum Event {
     Wms(Message),
     Voice(Message),
     Gnss(Message),
+    /// The modem registered its GNSS engine after dmail looked for it.
+    GnssUp(Addr),
     Ims(Registration),
     /// The IPv4 routing table changed.
     Routes,
@@ -258,9 +263,11 @@ impl Daemon<'_> {
                     self.location.remove(&name);
                     let _ = reply.try_send(Ok(()));
                 }
+                Command::Contacts(request) => request.refuse_closed(),
                 Command::NameLost(name) => {
                     self.location.remove(&name);
                 }
+                Command::Unlocked => {}
             }
         }
     }
@@ -352,6 +359,7 @@ impl Daemon<'_> {
         // Watched from here on: the modem can go away while it comes up.
         let (tx, rx) = async_channel::unbounded();
         let watch = watch_services(self.ex, lookup, found, tx.clone());
+        let crash = watch_crash(self.ex, tx.clone());
         let gone = async {
             let _ = rx.recv().await;
             Ok(false)
@@ -374,6 +382,7 @@ impl Daemon<'_> {
             forward(self.ex, m.wms.clone(), Event::Wms, tx.clone()),
             forward(self.ex, m.voice.clone(), Event::Voice, tx.clone()),
             watch,
+            crash,
         ];
         let ims_tx = tx.clone();
         let events = tx.clone();
@@ -385,6 +394,7 @@ impl Daemon<'_> {
             m,
             netlink: Netlink::new().map_err(|e| format!("rtnetlink: {e}"))?,
             endpoint: self.device.endpoint()?,
+            qmap: self.device.data.qmap().ok_or("qmap is \"v4\" or \"v5\"")?,
             sim: Sim::Missing,
             attached: false,
             port_ready: false,
@@ -397,9 +407,9 @@ impl Daemon<'_> {
             dns_default: None,
             calls: Vec::new(),
             ims: Registration::Off,
-            ims_task: None,
             gnss: None,
             events,
+            phonebook: None,
             _tasks: tasks,
         };
         life.find_gnss(self).await;
@@ -410,6 +420,7 @@ impl Daemon<'_> {
             log(e);
         }
         if life.sim == Sim::Ready {
+            life.open_phonebook(self);
             life.read_number(&mut props).await;
         }
         life.refresh_network(self, &mut props).await;
@@ -418,7 +429,7 @@ impl Daemon<'_> {
         }
         life.connect(self).await;
         if let Some(task) = life.start_ims(self, ims_tx).await {
-            life.ims_task = Some(task);
+            life._tasks.push(task);
         }
         // Calls already running when dmail started.
         match voice::calls(&life.m.voice).await {
@@ -456,6 +467,7 @@ impl Daemon<'_> {
                 Event::Wms(msg) => life.on_wms(self, msg).await,
                 Event::Voice(msg) => life.on_voice(self, msg).await,
                 Event::Gnss(msg) => life.on_gnss(self, msg).await,
+                Event::GnssUp(addr) => life.gnss_up(self, addr).await,
                 Event::Ims(r) => life.on_ims(self, &mut props, r).await,
                 Event::Routes => life.follow_routes(self).await,
                 Event::Command(Command::Restart(reply)) => {
@@ -482,6 +494,7 @@ impl Daemon<'_> {
         self.bus
             .update_location(|p| *p = LocationProps::with_state("unavailable"));
         life.end_session().await;
+        life.close_phonebook(self);
         // The modem's calls went with it.
         life.update_calls(self, Vec::new()).await;
         self.publish_data(if self.settings.data_enabled {
@@ -615,7 +628,8 @@ fn log_call(d: &Daemon<'_>, t: &Tracked) {
         .unwrap()
         .log_call(&t.call.number, t.call.incoming, outcome, times);
     match logged {
-        Ok(id) => d.bus.call_logged(id),
+        Ok(Some(id)) => d.bus.call_logged(id),
+        Ok(None) => {}
         Err(e) => log(format!("logging call {}: {e}", t.call.id)),
     }
 }
@@ -813,6 +827,115 @@ fn watch_services(
     })
 }
 
+/// The remote processor named `modem` under `class`, if there is one.
+fn modem_remoteproc(class: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(class)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|p| std::fs::read_to_string(p.join("name")).is_ok_and(|n| n.trim() == "modem"))
+}
+
+/// Reports the modem crashing. modem-setup turns kernel recovery off, and
+/// the kernel then leaves a crashed modem's services registered: QRTR never
+/// reports them leaving, so watch_services alone would wait forever. The
+/// remoteproc's state says `crashed` instead, and the kernel notifies the
+/// attribute when it changes, so a thread sleeps in poll() on it until then.
+/// A modem without a remoteproc is followed through QRTR only.
+fn watch_crash(ex: &LocalExecutor<'static>, tx: Sender<Event>) -> Task<()> {
+    ex.spawn(async move {
+        let Some(rproc) = modem_remoteproc(Path::new(REMOTEPROC)) else {
+            return;
+        };
+        // Dropped with this task, when the modem's life ends another way:
+        // it wakes the thread, which then returns.
+        let cancel = match Cancel::new() {
+            Ok(cancel) => cancel,
+            Err(e) => {
+                log(format!("following the modem's state: {e}"));
+                return;
+            }
+        };
+        let fd = cancel.0.clone();
+        let state = rproc.join("state");
+        match blocking::unblock(move || wait_crashed(&state, &fd)).await {
+            Ok(true) => {
+                log("the modem crashed");
+                let _ = tx.send(Event::ModemGone).await;
+            }
+            Ok(false) => {}
+            Err(e) => log(format!("following the modem's state: {e}")),
+        }
+        drop(cancel);
+    })
+}
+
+/// An eventfd that wakes wait_crashed when it is dropped.
+struct Cancel(Arc<std::os::fd::OwnedFd>);
+
+impl Cancel {
+    fn new() -> std::io::Result<Self> {
+        use std::os::fd::FromRawFd;
+        // SAFETY: eventfd() returns a new descriptor, or -1.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fd is a new descriptor that nothing else owns.
+        Ok(Self(Arc::new(unsafe {
+            std::os::fd::OwnedFd::from_raw_fd(fd)
+        })))
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        let one = 1u64.to_ne_bytes();
+        // SAFETY: writes 8 bytes from a live buffer to an owned eventfd.
+        unsafe { libc::write(self.0.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+    }
+}
+
+/// Returns true once `state` reads `crashed`, false once `cancel` is
+/// signalled. Each read rearms the sysfs notification; poll() then wakes on
+/// the next change (POLLPRI) or on `cancel` (POLLIN).
+fn wait_crashed(state: &Path, cancel: &std::os::fd::OwnedFd) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::File::open(state)?;
+    let mut buf = [0u8; 32];
+    loop {
+        let n = file.read_at(&mut buf, 0)?;
+        if buf[..n].trim_ascii() == b"crashed" {
+            return Ok(true);
+        }
+        let mut fds = [
+            libc::pollfd {
+                fd: file.as_raw_fd(),
+                events: libc::POLLPRI,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: cancel.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: fds is a live array of two pollfd.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        if fds[1].revents != 0 {
+            return Ok(false);
+        }
+    }
+}
+
 /// Reports changes to the routing table, for cellular DNS.
 fn watch_routes(ex: &LocalExecutor<'static>, routes: RouteWatch, tx: Sender<Event>) -> Task<()> {
     ex.spawn(async move {
@@ -844,6 +967,8 @@ struct Life {
     m: Modem,
     netlink: Netlink,
     endpoint: data::Endpoint,
+    /// The data port's framing, from the device file.
+    qmap: Qmap,
     sim: Sim,
     /// Registered with packet service attached.
     attached: bool,
@@ -863,11 +988,11 @@ struct Life {
     /// The modem's calls.
     calls: Vec<Tracked>,
     ims: Registration,
-    /// The running IMS task, if the device has IMS.
-    ims_task: Option<Task<()>>,
     /// The modem's GNSS engine, if it has one.
     gnss: Option<Gnss>,
     events: Sender<Event>,
+    /// The open SIM's.
+    phonebook: Option<Phonebook>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -1037,6 +1162,7 @@ impl Life {
             self.sim_ready(d, props).await;
         } else {
             props.number.clear();
+            self.close_phonebook(d);
             self.end_session().await;
             self.refresh_network(d, props).await;
             self.connect(d).await;
@@ -1045,10 +1171,25 @@ impl Life {
 
     /// What follows the SIM becoming usable.
     async fn sim_ready(&mut self, d: &Daemon<'_>, props: &mut ModemProps) {
+        self.open_phonebook(d);
         self.read_number(props).await;
         self.refresh_network(d, props).await;
         self.import_stored(d).await;
         self.connect(d).await;
+    }
+
+    /// Reads the SIM that just opened.
+    fn open_phonebook(&mut self, d: &Daemon<'_>) {
+        let files = sim::SimFiles(self.m.uim.clone());
+        self.phonebook = Some(Phonebook::open(d.ex, d.bus.clone(), files));
+        d.bus.contacts_changed();
+    }
+
+    /// Forgets what was read from a SIM no longer open.
+    fn close_phonebook(&mut self, d: &Daemon<'_>) {
+        if self.phonebook.take().is_some() {
+            d.bus.contacts_changed();
+        }
     }
 
     /// The open SIM's own number, for Modem1.Number.
@@ -1211,21 +1352,7 @@ impl Life {
         let report = move |r| {
             let _ = tx.try_send(Event::Ims(r));
         };
-        Some(d.ex.spawn(ims::run(
-            config,
-            d.settings.sim_slot,
-            parent,
-            self.endpoint,
-            report,
-        )))
-    }
-
-    async fn restart_ims(&mut self, d: &Daemon<'_>) {
-        if let Some(task) = self.ims_task.take() {
-            task.cancel().await;
-        }
-        let tx = self.events.clone();
-        self.ims_task = self.start_ims(d, tx).await;
+        Some(d.ex.spawn(ims::run(config, parent, self.endpoint, self.qmap, report)))
     }
 
     async fn on_ims(&mut self, d: &Daemon<'_>, props: &mut ModemProps, r: Registration) {
@@ -1358,7 +1485,12 @@ impl Life {
         // The link is dmail's alone: whatever is left of it is stale.
         self.drop_link();
         self.netlink
-            .add_rmnet(&cfg.ipa_netdev, LINK, MUX_ID.into(), netlink::RMNET_FLAGS)
+            .add_rmnet(
+                &cfg.ipa_netdev,
+                LINK,
+                MUX_ID.into(),
+                netlink::rmnet_flags(self.qmap),
+            )
             .map_err(net)?;
 
         data::bind_mux(&self.m.wds, self.endpoint, MUX_ID)
@@ -1387,7 +1519,7 @@ impl Life {
             .add_address(LINK, s.address, s.prefix)
             .map_err(net)?;
         self.netlink
-            .add_default_route(LINK, cfg.route_metric.unwrap_or(ROUTE_METRIC))
+            .add_default_route(LINK, ROUTE_METRIC)
             .map_err(net)?;
         let dns: Vec<_> = s.dns.iter().map(ToString::to_string).collect();
         log(format!(
@@ -1410,6 +1542,7 @@ impl Life {
         data::set_format(
             &self.m.wda,
             self.endpoint,
+            self.qmap,
             cfg.dl_datagrams,
             cfg.dl_datagram_size,
         )
@@ -1636,6 +1769,12 @@ impl Life {
                     log(format!("location: {e:?}"));
                 }
             }
+            Command::Contacts(request) => match &self.phonebook {
+                Some(book) => book.ask(request),
+                None => request.refuse_closed(),
+            },
+            // This modem fetches no MMS.
+            Command::Unlocked => {}
             Command::Hold(id, hold, reply) => {
                 let states: Vec<_> = self
                     .calls
@@ -1658,14 +1797,12 @@ impl Life {
             }
             Command::Send(id) => {
                 let report = d.settings.delivery_reports;
-                let on_ims = self.ims == Registration::Registered;
                 let task = send(
                     d.bus.clone(),
                     d.store.clone(),
                     self.m.wms.clone(),
                     id,
                     report,
-                    on_ims,
                 );
                 d.ex.spawn(task).detach();
             }
@@ -1736,6 +1873,7 @@ impl Life {
         self.retry = FIRST_RETRY;
         self.apn = None;
         self.sim = Sim::Missing;
+        self.close_phonebook(d);
         props.number.clear();
         if let Err(e) = self.open_sim(d, props).await {
             log(e);
@@ -1746,7 +1884,6 @@ impl Life {
             self.refresh_network(d, props).await;
             self.connect(d).await;
         }
-        self.restart_ims(d).await;
     }
 
     /// One PIN attempt. The PIN goes no further than the modem. Publishes
@@ -1845,7 +1982,9 @@ pub(crate) async fn receive(d: &Daemon<'_>, tpdu: &[u8], announce: bool) {
     let m = match pdu::decode(tpdu) {
         Ok(pdu::Tpdu::Deliver(m)) => m,
         Ok(pdu::Tpdu::StatusReport(r)) => return settle(d, &r).await,
-        Ok(pdu::Tpdu::PortData(p)) => return port_data(d, tpdu, &p),
+        Ok(pdu::Tpdu::PortData(p)) => {
+            return port_data(&mut d.store.lock().unwrap(), tpdu, &p, now());
+        }
         Err(e) => {
             log(format!("undecodable SMS: {e}"));
             return;
@@ -1878,8 +2017,9 @@ const MMS_EXPIRY: i64 = 7 * 24 * 60 * 60;
 /// until the message is fetched (on a SIT modem; see sit::life). A push
 /// split over several SMS waits in the store for its other parts: the SMS
 /// are acked as they come, so a part held only in memory would be lost.
-/// Every backend sends its port data here.
-pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
+/// Every backend sends its port data here, as does the unlock with what came
+/// while the phone was locked (`now` is when it came).
+pub(crate) fn port_data(store: &mut Store, tpdu: &[u8], p: &pdu::PortData, now: i64) {
     use crate::mms::{self, pdu::Expiry};
     if p.port != mms::WAP_PUSH_PORT {
         return log(format!(
@@ -1891,7 +2031,7 @@ pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
     let joined;
     let data = match p.part {
         None => &p.data,
-        Some(part) => match d.store.lock().unwrap().port_part(tpdu, p, part, now()) {
+        Some(part) => match store.port_part(tpdu, p, part, now) {
             Ok(Some(data)) => {
                 joined = data;
                 &joined
@@ -1917,21 +2057,13 @@ pub(crate) fn port_data(d: &Daemon<'_>, tpdu: &[u8], p: &pdu::PortData) {
         Ok(None) => return log("MMS push other than a notice: not read"),
         Err(e) => return log(format!("MMS notice: {e}")),
     };
-    let now = now();
     let expires = match n.expiry {
         Some(Expiry::At(t)) => t,
         Some(Expiry::After(s)) => now.saturating_add(s.min(i64::MAX as u64) as i64),
         None => now + MMS_EXPIRY,
     };
     let sender = n.from.as_deref().unwrap_or(&p.sender);
-    let kept = d.store.lock().unwrap().mms_notice(
-        &n.transaction_id,
-        &n.location,
-        sender,
-        n.size,
-        now,
-        expires,
-    );
+    let kept = store.mms_notice(&n.transaction_id, &n.location, sender, n.size, now, expires);
     match kept {
         Ok(true) => log(format!(
             "MMS notice: {} octets to fetch",
@@ -1967,14 +2099,7 @@ async fn settle(d: &Daemon<'_>, r: &pdu::StatusReport) {
 
 /// Sends a stored outgoing message, part by part; with `report`, every part
 /// asks for a status report.
-async fn send(
-    bus: Bus,
-    store: Arc<Mutex<Store>>,
-    wms: Rc<Client>,
-    id: u64,
-    report: bool,
-    on_ims: bool,
-) {
+async fn send(bus: Bus, store: Arc<Mutex<Store>>, wms: Rc<Client>, id: u64, report: bool) {
     let message = store.lock().unwrap().outgoing(id);
     let parts = match message {
         Ok(Some((peer, text))) => pdu::encode_submit(&peer, &text, (now() & 0xff) as u8, report)
@@ -1983,7 +2108,7 @@ async fn send(
         Err(e) => Err(e.to_string()),
     };
     let sent = match parts {
-        Ok(parts) => send_parts(&store, &wms, id, &parts, report, on_ims).await,
+        Ok(parts) => send_parts(&store, &wms, id, &parts, report).await,
         Err(e) => Err(e),
     };
     let state = match sent {
@@ -2007,10 +2132,9 @@ async fn send_parts(
     id: u64,
     parts: &[Vec<u8>],
     report: bool,
-    on_ims: bool,
 ) -> Result<(), String> {
     for part in parts {
-        match wms::raw_send(wms, part, on_ims).await {
+        match wms::raw_send(wms, part).await {
             Ok((Ok(reference), _)) => {
                 if report && let Err(e) = store.lock().unwrap().await_report(id, reference) {
                     log(format!("SMS {id}: {e}"));
@@ -2024,36 +2148,32 @@ async fn send_parts(
 }
 
 impl Life {
-    /// Looks up the engine's QMI service, waiting briefly for it to register
-    /// (it can come up a few seconds after dmail reaches the modem, seen on
-    /// hummer), and records it. Returns its address once known.
-    async fn lookup_gnss(&mut self, d: &Daemon<'_>) -> Option<Addr> {
-        if let Some(g) = &self.gnss {
-            return Some(g.addr);
-        }
-        let mut found = None;
-        for attempt in 0..24 {
-            match qrtr::find(service::LOC).await {
-                Ok(Some(s)) => {
-                    found = Some(s.addr);
-                    break;
-                }
-                Ok(None) if attempt < 23 => {
-                    Timer::after(Duration::from_millis(500)).await;
-                }
-                Ok(None) => {
-                    log("location: the modem has no GNSS engine");
-                    d.bus
-                        .update_location(|p| *p = LocationProps::with_state("unavailable"));
-                    return None;
-                }
-                Err(e) => {
-                    log(format!("location: QRTR lookup: {e}"));
-                    return None;
-                }
+    /// Looks for the modem's GNSS engine. Some modems register it only after
+    /// the services dmail waits for: then it is taken when it comes.
+    async fn find_gnss(&mut self, d: &Daemon<'_>) {
+        let lookup = match Lookup::new(service::LOC).await {
+            Ok(lookup) => lookup,
+            Err(e) => {
+                log(format!("location: QRTR lookup: {e}"));
+                return;
             }
+        };
+        match lookup.listed().await {
+            Ok(Some(s)) => self.gnss_up(d, s.addr).await,
+            Ok(None) => {
+                log("location: the modem lists no GNSS engine yet");
+                d.bus
+                    .update_location(|p| *p = LocationProps::with_state("unavailable"));
+                let task = watch_gnss(d.ex, lookup, self.events.clone());
+                self._tasks.push(task);
+            }
+            Err(e) => log(format!("location: QRTR lookup: {e}")),
         }
-        let addr = found?;
+    }
+
+    /// Takes the GNSS engine. With nobody wanting location it makes sure the
+    /// engine is locked, as it would be after a stop.
+    async fn gnss_up(&mut self, d: &Daemon<'_>, addr: Addr) {
         self.gnss = Some(Gnss {
             addr,
             session: None,
@@ -2065,15 +2185,6 @@ impl Life {
         });
         d.bus
             .update_location(|p| *p = LocationProps::with_state("off"));
-        Some(addr)
-    }
-
-    /// Looks for the modem's GNSS engine. With nobody wanting location it
-    /// makes sure the engine is locked, as it would be after a stop.
-    async fn find_gnss(&mut self, d: &Daemon<'_>) {
-        let Some(addr) = self.lookup_gnss(d).await else {
-            return;
-        };
         if d.location.is_empty() {
             lock_gnss(addr, true).await;
         } else if let Err(e) = self.update_gnss(d).await {
@@ -2084,11 +2195,6 @@ impl Life {
     /// Runs the GNSS session while anyone wants location, and only then.
     async fn update_gnss(&mut self, d: &Daemon<'_>) -> Result<(), Error> {
         let wanted = !d.location.is_empty();
-        // The engine can register after dmail opens the modem; the boot
-        // lookup may have found nothing, so look again when it is wanted.
-        if wanted && self.gnss.is_none() {
-            self.lookup_gnss(d).await;
-        }
         let Some(g) = &mut self.gnss else {
             if wanted {
                 return Err(Error::NotSupported("the modem has no GNSS engine".into()));
@@ -2266,9 +2372,13 @@ async fn start_gnss(
         .map_err(qmi_error("unlocking the engine"))?;
     let started = async {
         let session = Rc::new(Client::new(addr).map_err(|e| format!("QMI client: {e}"))?);
-        location::register(&session)
+        let client = location::register(&session)
             .await
             .map_err(|e| format!("registering for reports: {e}"))?;
+        log(format!("location: registered as the {client} client"));
+        if let Err(e) = location::set_standalone(&session).await {
+            log(format!("location: asking for standalone positions: {e}"));
+        }
         match location::inject_time(&ctl).await {
             Ok(true) => log("location: gave the engine the time"),
             Ok(false) => log("location: the clock is not synchronized, no time for the engine"),
@@ -2308,6 +2418,26 @@ async fn lock_gnss(addr: Addr, if_needed: bool) {
     }
 }
 
+/// Reports the GNSS engine once the modem registers it.
+fn watch_gnss(ex: &LocalExecutor<'static>, lookup: Lookup, tx: Sender<Event>) -> Task<()> {
+    ex.spawn(async move {
+        loop {
+            match lookup.next().await {
+                Ok(QrtrEvent::Up(s)) => {
+                    log("location: the modem registered its GNSS engine");
+                    let _ = tx.send(Event::GnssUp(s.addr)).await;
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    log(format!("location: QRTR lookup: {e}"));
+                    return;
+                }
+            }
+        }
+    })
+}
+
 /// Passes the session's reports on. Its socket failing ends only the
 /// reports: the modem going away is noticed on the name service.
 fn forward_gnss(ex: &LocalExecutor<'static>, client: Rc<Client>, tx: Sender<Event>) -> Task<()> {
@@ -2338,5 +2468,36 @@ mod tests {
         assert!((to_68(Some(39)) - 1.518).abs() < 1e-3);
         assert!((to_68(Some(68)) - 1.0).abs() < 1e-9);
         assert_eq!(to_68(None), 1.0);
+    }
+
+    #[test]
+    fn finds_the_modem_remoteproc_by_name() {
+        let class = std::env::temp_dir().join(format!("dmail-rproc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&class);
+        for (dir, name) in [("remoteproc0", "adsp\n"), ("remoteproc1", "modem\n")] {
+            std::fs::create_dir_all(class.join(dir)).unwrap();
+            std::fs::write(class.join(dir).join("name"), name).unwrap();
+        }
+        assert_eq!(modem_remoteproc(&class), Some(class.join("remoteproc1")));
+        std::fs::write(class.join("remoteproc1").join("name"), "cdsp\n").unwrap();
+        assert_eq!(modem_remoteproc(&class), None);
+        std::fs::remove_dir_all(&class).unwrap();
+        assert_eq!(modem_remoteproc(&class), None);
+    }
+
+    #[test]
+    fn waits_for_a_crash_until_cancelled() {
+        let state = std::env::temp_dir().join(format!("dmail-state-{}", std::process::id()));
+        std::fs::write(&state, "crashed\n").unwrap();
+        let cancel = Cancel::new().unwrap();
+        assert!(wait_crashed(&state, &cancel.0).unwrap());
+        // A regular file never reports POLLPRI, so only the cancel ends this.
+        std::fs::write(&state, "running\n").unwrap();
+        let fd = cancel.0.clone();
+        let path = state.clone();
+        let waiter = std::thread::spawn(move || wait_crashed(&path, &fd).unwrap());
+        drop(cancel);
+        assert!(!waiter.join().unwrap());
+        std::fs::remove_file(&state).unwrap();
     }
 }

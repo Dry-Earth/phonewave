@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Build the Moto's own build of linux-perpetua and its boot image: the kernel,
 # then the filesystem image/boot-tail packs with its modules, the firmware
-# that overrides linux-firmware's and the units in tail/, if any. The boot userspace
+# the image does not carry and the units in tail/, if any. The boot userspace
 # is the init_boot image of image/init-boot; no device access.
 # Usage: build-boot.sh N [--name NAME] [BUILD-OPTIONS...]
 #   (release <version>-devicesN-roadstr, built unless it exists; writes the
@@ -36,15 +36,14 @@ F=$V/firmware
 install -Dm644 -t $T/device/firmware/qcom $F/qcom/gen71700_sqe.fw $F/qcom/gen71700_gmu.bin
 install -Dm644 -t $T/device/firmware/qca $F/bt/*
 # The audio topology, built from ../audio/Motorola-Edge70.m4 with
-# infiniti-mainline's audioreach-topology macros; the sound card does not
+# Phonewave's AudioReach macros (services/audio/topology); the sound card does not
 # start without it. alsatplg reports the DAI widgets the kernel adds as
 # undefined.
-L=$HOME/.cache/phonewave/src/infiniti-audioreach-topology
-(cd ${HERE:h}/audio && m4 -I $L Motorola-Edge70.m4) > $T/Motorola-Edge70.conf
+m4 -I ${HERE:h:h:h}/services/audio/topology ${HERE:h}/audio/Motorola-Edge70.m4 > $T/Motorola-Edge70.conf
 mkdir -p $T/device/firmware/qcom/eliza
 alsatplg -c $T/Motorola-Edge70.conf -o $T/device/firmware/qcom/eliza/Motorola-Edge70-tplg.bin 2>/dev/null
 mkdir -p $T/device/firmware/ath11k/WCN6750/hw1.0
-python3 $HERE/ath11k-board2 'bus=ahb,qmi-chip-id=1,qmi-board-id=255,variant=Motorola_roadstr' \
+python3 ${HERE:h:h:h}/tools/lib/ath11k-board2 'bus=ahb,qmi-chip-id=1,qmi-board-id=255,variant=Motorola_roadstr' \
 	$F/ath11k/board.bin $F/ath11k/regdb.bin $T/device/firmware/ath11k/WCN6750/hw1.0/board-2.bin
 # The fingerprint sensor's signed app, joined from the stock segments.
 mkdir -p $T/device/firmware/jiiov

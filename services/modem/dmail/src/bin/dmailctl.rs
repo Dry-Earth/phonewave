@@ -567,6 +567,7 @@ async fn data_up(signals: &mut Signals, apn: &str) -> Result {
     let device = Device::load(&path)?;
     let cfg = &device.data;
     let endpoint = device.endpoint()?;
+    let qmap = cfg.qmap().ok_or("qmap is \"v4\" or \"v5\"")?;
     let nas = client(service::NAS).await?;
     let serving = network::serving(&nas).await?;
     if !serving.packet_attached() {
@@ -575,14 +576,19 @@ async fn data_up(signals: &mut Signals, apn: &str) -> Result {
     let dpm = client(service::DPM).await?;
     data::open_port(&dpm, endpoint, cfg.dpm.rx, cfg.dpm.tx).await?;
     let wda = client(service::WDA).await?;
-    data::set_format(&wda, endpoint, cfg.dl_datagrams, cfg.dl_datagram_size).await?;
+    data::set_format(&wda, endpoint, qmap, cfg.dl_datagrams, cfg.dl_datagram_size).await?;
 
     let net = Netlink::new()?;
     // The link is dmail's alone: whatever is left of it is stale.
     if netlink::index(LINK).is_ok() {
         net.delete_link(LINK)?;
     }
-    net.add_rmnet(&cfg.ipa_netdev, LINK, MUX_ID.into(), netlink::RMNET_FLAGS)?;
+    net.add_rmnet(
+        &cfg.ipa_netdev,
+        LINK,
+        MUX_ID.into(),
+        netlink::rmnet_flags(qmap),
+    )?;
     let held = hold_session(signals, &net, cfg, endpoint, apn).await;
     net.delete_link(LINK)?;
     println!("{LINK} removed");
@@ -675,7 +681,11 @@ async fn location(signals: &mut Signals, raw: bool) -> Result {
 async fn follow_location(signals: &mut Signals, ctl: &qmi::Client, raw: bool) -> Result {
     const SESSION: u8 = 1;
     let session = client(service::LOC).await?;
-    loc::register(&session).await?;
+    let client = loc::register(&session).await?;
+    println!("registered as the {client} client");
+    if let Err(e) = loc::set_standalone(&session).await {
+        eprintln!("standalone mode: {e}");
+    }
     match loc::inject_time(ctl).await {
         Ok(true) => println!("time injected"),
         Ok(false) => println!("system clock not synchronized: no time injected"),

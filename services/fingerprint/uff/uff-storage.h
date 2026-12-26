@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <sys/file.h>
 /* Both SDK header families define these diagnostic macros. */
 #undef MSGV
 #undef MSGD
@@ -331,6 +332,9 @@ static void storage_stop(struct uff_storage *s)
     if (s->directory>=0) {close(s->directory);s->directory=-1;}
     s->initialized=0;
 }
+/* When goodix-secure-storage is live, it owns QTEE listener 0x7000 (GPFS)
+ * and routes /denial-fingerprint/uff/ into our secure-cache directory. */
+#include "../goodix/shared-gpfs.h"
 static int storage_start(struct uff_storage *s,struct qcomtee_object *root,
                          struct qcomtee_object *env)
 {
@@ -348,7 +352,12 @@ static int storage_start(struct uff_storage *s,struct qcomtee_object *root,
     int error=pthread_create(&s->worker,NULL,storage_worker,root);
     if (error) {errno=error;perror("storage thread");goto fail;}
     s->started=1;
+    int skip_gpfs=shared_gpfs_active();
     for (size_t i=0;i<2;i++) {
+        if (i==1 && skip_gpfs) {
+            fprintf(stderr,"storage: GPFS listener %#x owned by goodix-secure-storage\n",GPFILE_SERVICE_ID);
+            continue;
+        }
         struct uff_listener *l=calloc(1,sizeof(*l));
         if (!l) goto fail;
         l->storage=s;

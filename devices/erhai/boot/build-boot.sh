@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Build the Pad 3's own build of linux-perpetua and its boot image: the
 # kernel, then the filesystem image/boot-tail packs with its modules, the
-# firmware that overrides linux-firmware's and tail/. The boot userspace is
+# firmware the image does not carry and tail/. The boot userspace is
 # the init_boot image of image/init-boot; no device access.
 # Usage: build-boot.sh N [--name NAME] [BUILD-OPTIONS...]
 #   (release <version>-devicesN-erhai, built unless it exists; writes the
@@ -52,8 +52,8 @@ mkdir $T/device/firmware
 # boot image always carries the topology this repository describes (including
 # DisplayPort audio). Filter only the expected undefined-widget lines for
 # kernel-provided DAI widgets so real alsatplg errors stay visible on stderr.
-TP=$HERE/../audio/topology
-m4 -I $TP $TP/OnePlus-Pad3-tdm.m4 > $T/OnePlus-Pad3-tdm.conf
+# The AudioReach macros are Phonewave's one copy, services/audio/topology.
+m4 -I ${HERE:h:h:h}/services/audio/topology $HERE/../audio/topology/OnePlus-Pad3-tdm.m4 > $T/OnePlus-Pad3-tdm.conf
 mkdir -p $T/device/firmware/qcom/sm8750
 rc=0
 alsatplg -c $T/OnePlus-Pad3-tdm.conf -o $T/device/firmware/qcom/sm8750/OnePlus-Pad3-tplg.bin 2>$T/alsatplg.err || rc=$?

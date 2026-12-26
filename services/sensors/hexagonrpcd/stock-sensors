@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Lay out the ADSP's sensor configuration from the phone's stock partitions.
+"""Lay out the sensor DSP's configuration from the phone's stock partitions.
 
-    stock-sensors DIR
+    stock-sensors --dsp adsp|sdsp DIR
 
-Runs as root before hexagonrpcd, which serves DIR to the ADSP. Reads the
+Runs as root before hexagonrpcd, which serves DIR to the DSP that runs the
+sensors (the ADSP, or the SLPI as sdsp): the instance of hexagonrpcd@.service
+the phone's tail turns on. Reads the
 booted slot's vendor and odm inside super (the other slot's when the booted
 one has no usable vendor or no sensor configuration) and persist, all read-only, and
 copies what the ADSP's sensor drivers read into DIR:
@@ -23,6 +25,12 @@ copies what the ADSP's sensor drivers read into DIR:
     odm/sensor/config     odm's etc/sensor/config, where the phone has one
     dsp                   empty
 
+Then it waits, up to NODE_WAIT seconds, for that DSP's FastRPC node. The
+kernel makes the node only once the DSP is up, and hexagonrpcd's sandbox
+takes /dev as it is when the unit starts, so a node made later stays out of
+reach until hexagonrpcd restarts. With no node by then it goes on, and
+hexagonrpcd's restarts find it.
+
 The tail is the filesystem the boot image mounts at /usr/lib/modules/RELEASE:
 a phone that compiles its own registry says so in
 hexagonrpcd/registry.conf (platform=... and soc_id=...), and the platform
@@ -38,10 +46,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 SUPER = "/dev/disk/by-partlabel/super"
 PERSIST = "/dev/disk/by-partlabel/persist"
 TAIL = os.path.join("/usr/lib/modules", os.uname().release)
+NODE_WAIT = 30
 SSCREGISTRYGEN = os.path.join(os.path.dirname(os.path.realpath(__file__)),
 			      "sscregistrygen")
 
@@ -175,13 +185,19 @@ def stage(out, slot, note=""):
             vendor = os.path.join(work, "vendor")
             if not os.path.isdir(os.path.join(vendor, "etc/sensors/config")):
                 return False
-            persist = mounted_at(PERSIST)
-            if persist is None:
-                persist = os.path.join(work, "persist")
-                os.mkdir(persist)
-                # noload: never replay persist's journal.
-                subprocess.run(["mount", "-o", "ro,noload", PERSIST, persist], check=True)
-                mounted.append(persist)
+            # A mount of its own: another script's mount of persist (the
+            # modem's tqftpserv-stock) may go away while this one copies.
+            persist = os.path.join(work, "persist")
+            os.mkdir(persist)
+            # noload: never replay persist's journal.
+            if subprocess.run(["mount", "-o", "ro,noload", PERSIST, persist],
+                              stderr=subprocess.DEVNULL).returncode:
+                # Mounted read-write elsewhere: a bind keeps it while this reads.
+                rw = mounted_at(PERSIST)
+                if rw is None:
+                    sys.exit(f"stock-sensors: cannot mount {PERSIST}")
+                subprocess.run(["mount", "--bind", "-o", "ro", rw, persist], check=True)
+            mounted.append(persist)
 
             os.makedirs(out, mode=0o700, exist_ok=True)
             for entry in os.listdir(out):
@@ -230,18 +246,41 @@ def stage(out, slot, note=""):
     return True
 
 
+def sensor_nodes(dsp):
+    """The FastRPC nodes hexagonrpcd may open for DSP (adsp, sdsp): secure,
+    or not where the device tree marks the domain non-secure."""
+    return [f"/dev/fastrpc-{dsp}-secure", f"/dev/fastrpc-{dsp}"]
+
+
+def wait_for_node(dsp):
+    nodes = sensor_nodes(dsp)
+    deadline = time.monotonic() + NODE_WAIT
+    waited = False
+    while not any(os.path.exists(node) for node in nodes):
+        if time.monotonic() >= deadline:
+            print(f"stock-sensors: no {nodes[1]} after {NODE_WAIT} s;"
+                  " hexagonrpcd retries")
+            return
+        waited = True
+        time.sleep(0.05)
+    if waited:
+        print(f"stock-sensors: {next(n for n in nodes if os.path.exists(n))}"
+              " is up")
+
+
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: stock-sensors DIR")
+    if len(sys.argv) != 4 or sys.argv[1] != "--dsp" or sys.argv[2] not in ("adsp", "sdsp"):
+        sys.exit("usage: stock-sensors --dsp adsp|sdsp DIR")
+    dsp, folder = sys.argv[2], sys.argv[3]
     booted = booted_slot()
     other = {"_a": "_b", "_b": "_a"}.get(booted)
-    if stage(sys.argv[1], booted):
-        return
     # The stock system may live in the other slot than the one Linux booted
     # from: a phone installed on the active slot, with Android kept in the other.
-    if other and stage(sys.argv[1], other, f" (the other slot: vendor{booted} has none)"):
-        return
-    sys.exit(f"stock-sensors: no vendor with etc/sensors/config in super (slot{booted or ' unknown'})")
+    if not (stage(folder, booted)
+            or (other and stage(folder, other,
+                                f" (the other slot: vendor{booted} has none)"))):
+        sys.exit(f"stock-sensors: no vendor with etc/sensors/config in super (slot{booted or ' unknown'})")
+    wait_for_node(dsp)
 
 
 if __name__ == "__main__":

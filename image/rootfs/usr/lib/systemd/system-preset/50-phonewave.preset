@@ -14,8 +14,13 @@ enable pacman-keyring.service
 enable zram-swap.service
 enable aleph2.service
 enable battery-statsd.service
+enable usb-sleep-inhibit.service
 enable hapticd.service
+enable denial-clock-wake.service
 enable phonewave-gatekeeper.socket
+enable phonewave-encryption.socket
+enable phonewave-encryption.service
+enable phonewave-boot-accept.service
 enable phonewave-flashed-packages.service
 enable phonewave-tail-packages.service
 enable phonewave-droidloom.service

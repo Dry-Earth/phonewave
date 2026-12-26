@@ -126,25 +126,57 @@ build() {
     "$_src/uff/uff-service-worker.c" "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/uff-worker"
   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread "${deps[@]}" \
     -Iquic-teec/libqcomtee/src -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
-    "$_src"/goodix/{goodix-service-worker,goodix-worker-ops,keymaster-shared-secret,keymaster-wrapped-key}.c \
+    "$_src"/goodix/{goodix-service-worker,goodix-worker-ops,keymaster-shared-secret,keymaster-wrapped-key,keymaster-qti}.c \
     "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/goodix-worker"
+  # The same worker for Goodix's optical SZ app (Edge 40 Pro): its packets,
+  # its 28-byte header and its firmware.
   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread "${deps[@]}" \
-    -Iquic-teec/libqcomtee/src \
+    -Iquic-teec/libqcomtee/src -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
+    -DGOODIX_HEADER_SIZE=28 -DGOODIX_FIRMWARE_SIZE=11280424 \
+    "$_src"/goodix/{goodix-service-worker,goodix-sz-ops,keymaster-shared-secret,keymaster-wrapped-key,keymaster-qti}.c \
+    "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/goodix-sz-worker"
+  # Gatekeeper workers link dynamically against the phone's C library so
+  # op=4 (reset) can dlopen libpam.so.0 on demand.
+  local gk_cc=(aarch64-linux-gnu-gcc --sysroot="$sysroot" -B"$sysroot/usr/lib"
+    -Wl,-rpath-link,"$sysroot/usr/lib" -std=gnu11 -DGATEKEEPER_PAM -O2 -g)
+  local gk_qdeps=(-DUSE_QCBOR -I"$include" -Iquic-teec/libqcomtee/include -Iquic-teec/libqcomtee/src -Iqcbor/inc)
+  objects=()
+  for f in libqcomtee/src/qcomtee_object.c libqcomtee/src/objects/credentials_obj.c \
+      libqcomtee/src/objects/mem_obj.c; do
+    "${gk_cc[@]}" "${gk_qdeps[@]}" -fPIC -c "quic-teec/$f" -o "$out/dyn-$(basename "$f").o"
+    objects+=("$out/dyn-$(basename "$f").o")
+  done
+  aarch64-linux-gnu-ar qcs "$out/libqcomtee-dyn.a" "${objects[@]}"
+  objects=()
+  for f in UsefulBuf ieee754 qcbor_encode qcbor_decode qcbor_err_to_str; do
+    "${gk_cc[@]}" "${gk_qdeps[@]}" -fPIC -c "qcbor/src/$f.c" -o "$out/dyn-$f.o"
+    objects+=("$out/dyn-$f.o")
+  done
+  aarch64-linux-gnu-ar qcs "$out/libqcbor-dyn.a" "${objects[@]}"
+
+  "${gk_cc[@]}" -Wall -Wextra -Werror -pthread "${gk_qdeps[@]}" \
     -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/goodix-gatekeeper"' "$_src/gatekeeper/gatekeeper-worker.c" \
-    "$_src"/goodix/{gatekeeper-qcomtee,gatekeeper,keymaster-shared-secret}.c \
-    "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/goodix-gatekeeper-worker"
-  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static \
+    "$_src"/goodix/{gatekeeper-qcomtee,gatekeeper,keymaster-shared-secret,keymaster-qti}.c \
+    "$out/libqcomtee-dyn.a" "$out/libqcbor-dyn.a" -ldl -o "$out/goodix-gatekeeper-worker"
+  "${gk_cc[@]}" -Wall -Wextra -Werror \
     -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/trusty-gatekeeper"' \
-    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-trusty}.c -o "$out/trusty-gatekeeper-worker"
-  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static \
+    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-trusty}.c -ldl -o "$out/trusty-gatekeeper-worker"
+  "${gk_cc[@]}" -Wall -Wextra -Werror \
     -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/trustonic-gatekeeper"' \
-    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-trustonic}.c -o "$out/trustonic-gatekeeper-worker"
-  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static \
+    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-trustonic}.c -ldl -o "$out/trustonic-gatekeeper-worker"
+  "${gk_cc[@]}" -Wall -Wextra -Werror \
     -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/beanpod-gatekeeper"' \
-    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-beanpod}.c -o "$out/beanpod-gatekeeper-worker"
+    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-beanpod}.c -ldl -o "$out/beanpod-gatekeeper-worker"
+  "${gk_cc[@]}" -Wall -Wextra -Werror -I"$include" \
+    -DGATEKEEPER_STATE_DIRECTORY='"/var/lib/qseecom-gatekeeper"' \
+    "$_src"/gatekeeper/{gatekeeper-worker,gatekeeper-qseecom}.c -ldl -o "$out/qseecom-gatekeeper-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -O2 -g -static -pthread \
+    -I"$include" -I"$_src/goodix" -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
+    "$_src/gatekeeper/qseecom-secure-storage.c" "$_src/goodix/secure-storage.c" \
+    -o "$out/qseecom-secure-storage"
   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -O2 -g -static -pthread "${deps[@]}" \
     -Iquic-teec/libqcomtee/src -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
-    "$_src"/goodix/{secure-storage-service,secure-storage}.c \
+    "$_src"/goodix/{secure-storage-service,secure-storage}.c "$_src/jiiov/anc-protocol.c" \
     "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/goodix-secure-storage"
   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread "${deps[@]}" \
     -Iquic-teec/libqcomtee/src -Iminkipc/listeners/libfsservice/{fs,gpfs,cmn} \
@@ -157,6 +189,9 @@ build() {
     "$_src/g3s/trustonic-daemon.c" -o "$out/trustonic-daemon"
   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -I"$include" \
     "$_src/fpc/fpc-worker.c" -o "$out/fpc-worker"
+  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread "${deps[@]}" \
+    -Iquic-teec/libqcomtee/src \
+    "$_src/fpc/fpc-qtee-worker.c" "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/fpc-qtee-worker"
   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -I"$include" \
     "$_src/gf3626/gf3626-worker.c" -o "$out/gf3626-worker"
   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread \
@@ -194,12 +229,17 @@ build() {
   "${cc[@]}" "$_src/g6/test-packets.c" -o "$tests/test-g6-packets"
   "${cc[@]}" "$_src/g3s/test-packets.c" -o "$tests/test-g3s-packets"
   "${cc[@]}" "$_src/gf3626/test-packets.c" -o "$tests/test-gf3626-packets"
-  for t in test_gatekeeper_worker test_gatekeeper_trusty; do
+  for t in test_gatekeeper_worker test_gatekeeper_trusty test_gatekeeper_qseecom; do
     "${cc[@]}" "$_src/gatekeeper/$t.c" -o "$tests/$t"
   done
-  for t in test-files test-protocol test-wire test-contact test-g6-packets test-g3s-packets test-gf3626-packets test_gatekeeper_worker test_gatekeeper_trusty; do
+  "${cc[@]}" "$_src/goodix/test_secure_storage.c" "$_src/goodix/secure-storage.c" -o "$tests/test_secure_storage"
+  for t in test-files test-protocol test-wire test-contact test-g6-packets test-g3s-packets test-gf3626-packets test_gatekeeper_worker test_gatekeeper_trusty test_gatekeeper_qseecom; do
     ASAN_OPTIONS=detect_leaks=0 "$tests/$t" > /dev/null
   done
+  rm -rf "$tests/secure-storage-fixture"
+  mkdir -p "$tests/secure-storage-fixture"
+  ASAN_OPTIONS=detect_leaks=0 "$tests/test_secure_storage" "$tests/secure-storage-fixture" > /dev/null
+  rm -rf "$tests/secure-storage-fixture"
 }
 
 package_libfprint-phonewave() {
@@ -209,35 +249,38 @@ package_libfprint-phonewave() {
   depends=(glib2 libgudev libgusb libcrypto.so pixman)
   provides=("libfprint=$_libfprint_version" libfprint-2.so=2-64)
   conflicts=(libfprint)
+  install=libfprint-phonewave.install
   meson install -C libfprint-build --destdir "$pkgdir" --skip-subprojects --no-rebuild
 }
 
 package_fingerprint-phonewave() {
   depends=(fprintd libfprint-phonewave wayland util-linux)
+  install=fingerprint-phonewave.install
   local lib=$pkgdir/usr/lib/phonewave-fingerprint
   install -Dm755 "helper-target/$TARGET/release/phonewave-fingerprint-helper" "$lib/helper"
   install -Dm755 "$_src/uff/calibration" "$lib/calibration"
-  install -Dm755 uff/uff-worker uff/goodix-worker uff/jiiov-worker uff/g6-worker uff/g3s-worker \
-    uff/fpc-worker uff/gf3626-worker uff/trustonic-daemon uff/beanpod-daemon uff/presentation uff/touch \
-    uff/goodix-gatekeeper-worker uff/goodix-secure-storage \
+  install -Dm755 uff/uff-worker uff/goodix-worker uff/goodix-sz-worker uff/jiiov-worker uff/g6-worker uff/g3s-worker \
+    uff/fpc-worker uff/fpc-qtee-worker uff/gf3626-worker uff/trustonic-daemon uff/beanpod-daemon uff/presentation uff/touch \
+    uff/goodix-gatekeeper-worker uff/goodix-secure-storage uff/qseecom-gatekeeper-worker uff/qseecom-secure-storage \
     uff/trusty-gatekeeper-worker uff/trustonic-gatekeeper-worker uff/beanpod-gatekeeper-worker -t "$lib"
-  # Goodix's PIN provider and secure storage, which a phone turns on from its
-  # boot image's tail, linking fprintd-goodix.conf as an fprintd drop-in.
-  install -Dm644 "$_src"/goodix/system/{goodix-secure-storage.service,run-goodix-persist.mount,goodix-gatekeeper.socket,goodix-gatekeeper@.service} \
+  # The units below run on the phones whose boot tail asks for them:
+  # tail-units says when (image/rootfs, phonewave-tail).
+  install -Dm644 "$_src/tail-units" "$pkgdir/usr/lib/phonewave/tail-units/fingerprint-phonewave"
+  # Goodix's PIN provider and secure storage.
+  install -Dm644 "$_src"/goodix/system/{goodix-secure-storage.service,goodix-gatekeeper.socket,goodix-gatekeeper@.service} \
     -t "$pkgdir/usr/lib/systemd/system"
-  # The G6's resident session, which the Pixel 6 turns on from its tail.
+  # The G6's resident session.
   install -Dm644 "$_src/g6/system/g6-resident.service" -t "$pkgdir/usr/lib/systemd/system"
   # Trustonic TEE daemon and Goodix G3s resident session, for MediaTek Trustonic phones.
   install -Dm644 "$_src"/g3s/system/{trustonic-daemon.service,g3s-resident.service} \
     -t "$pkgdir/usr/lib/systemd/system"
-  # Beanpod TEE daemon and resident sessions, for MediaTek Beanpod iSEE devices.
-  install -Dm644 "$_src"/fpc/system/{beanpod-daemon.service,fpc-resident.service} \
+  # Beanpod TEE daemon and resident sessions, for MediaTek Beanpod iSEE and Qualcomm QTEE FPC devices.
+  install -Dm644 "$_src"/fpc/system/{beanpod-daemon.service,fpc-resident.service,fpc-qtee-resident.service} \
     "$_src/gf3626/system/gf3626-resident.service" \
     -t "$pkgdir/usr/lib/systemd/system"
-  # Trusty's, Trustonic's, and Beanpod's PIN providers, turned on from the phone's tail.
-  install -Dm644 "$_src"/gatekeeper/system/{trusty-gatekeeper.socket,trusty-gatekeeper@.service,trustonic-gatekeeper.socket,trustonic-gatekeeper@.service,beanpod-gatekeeper.socket,beanpod-gatekeeper@.service} \
+  # Trusty's, Trustonic's, Beanpod's, and QSEECOM's PIN providers.
+  install -Dm644 "$_src"/gatekeeper/system/{trusty-gatekeeper.socket,trusty-gatekeeper@.service,trustonic-gatekeeper.socket,trustonic-gatekeeper@.service,beanpod-gatekeeper.socket,beanpod-gatekeeper@.service,qseecom-secure-storage.service,qseecom-gatekeeper.socket,qseecom-gatekeeper@.service} \
     -t "$pkgdir/usr/lib/systemd/system"
-  install -Dm644 "$_src/goodix/system/fprintd-goodix.conf" "$lib/fprintd-goodix.conf"
   install -Dm644 "$_src/goodix/system/gatekeeper.sysusers" "$pkgdir/usr/lib/sysusers.d/gatekeeper.conf"
   install -Dm644 "$_src/uff/system/phonewave-fingerprint-calibration.service" \
     "$pkgdir/usr/lib/systemd/system/phonewave-fingerprint-calibration.service"

@@ -101,7 +101,7 @@ the kernel loads by itself once the early userspace binds them under
 steinerd offers orientation, acceleration, rotation rate, compass heading,
 light and proximity from the ADSP's sensor core: bmi3x0 accelerometer and
 gyroscope, ak0991x magnetometer, stk36c01 light and proximity, bu52053nvx
-hall. The tail turns on `hexagonrpcd.service` (services/sensors/hexagonrpcd),
+hall. The tail turns on `hexagonrpcd@adsp.service` (services/sensors/hexagonrpcd),
 which serves the ADSP its configuration from the stock `vendor_b`, `odm_b`
 and persist. The tablet's own sensors are described in odm's
 `etc/sensor/config`; with vendor's alone the core finds none.
@@ -137,6 +137,22 @@ rtc-offset (services/clock/rtc-offset), which keeps the offset in
 
 The tablet cools the SoC through its back alone: its device tree throttles
 the GPU from 90 °C instead of the SoC's 105.
+
+## PIN and encryption
+
+The tail's `phone.conf` turns on secure storage (`secure-storage=goodix`),
+the Gatekeeper (`gatekeeper=goodix`) and the disk-key KeyMint
+(`keymint=qcom`, the OneKeyMint backend, as on the RedMagic) in the TEE's
+`keymaster64` over `/dev/tee0` (QTEE 5.2.0). Secure storage writes files in
+persist's `data/` and authenticated RPMB blocks, as stock does; these are
+not partition writes. Persist as it was before is in the vault,
+`backups/persist-20261221/persist.img`. The home, Droidloom's data and the
+tablet's own folders are encrypted under the PIN's key
+(`services/encryption`), with file contents through the UFS ICE (root
+mounted `inlinecrypt`). Moving the PIN from the software Gatekeeper means
+setting it again with the account password before `phonewave-encryption
+setup`. Large game folders under `Android/data` were set aside before
+`migrate` and copied back after `finish`.
 
 ## Denial and Droidloom
 

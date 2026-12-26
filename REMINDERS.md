@@ -3,6 +3,30 @@
 Open work, kept until it is done. A reminder says where it was seen; it is
 not part of any device's configuration.
 
+- **Publish the 11T Pro's encryption.** Encrypted on the 11T Pro (vili) on
+  2026-12-25. Its owners need, together: Phonewave pushed
+  (`phonewave-keymint` with the QSEECOM backend, `fingerprint-phonewave`
+  whose secure storage answers TrustZone's clock), and a boot image with
+  the new tail (`keymint=qcom-qseecom`) on a kernel that has the SM8350 ICE
+  node and the ath11k wake on Wi-Fi fix (perpetua/v7.4, 646 or later).
+- **Publish the RedMagic's TrustZone disk key.** Encrypted on the RedMagic
+  11 Pro on 2026-12-21 with the OneKeyMint backend (bb2d08e, d6dfb3c, not
+  pushed). Push Phonewave so `phone-packages.yml` publishes
+  `phonewave-keymint` with it; then build, test and publish a new phone
+  image (`image/build --droidloom --published`, `image/publish`), since
+  `denial-mobile-2026.12.20` carries the old package and a fresh RedMagic
+  install would offer only the PIN-alone seal. No new boot image: the
+  published boot-578 tail already says `keymint=qcom`.
+  The Pad 4's published boot-579 says `keymint=qcom` too (2026-12-21), so
+  the same push gives Pad 4 owners the TrustZone disk key; until then their
+  tablet has the hardware Gatekeeper without the OneKeyMint disk socket.
+- **A cable plugged in during s2idle gives no USB connection.** Seen on
+  2026-12-21 on the Tab Pro (tb373fu): plugged in while asleep, the
+  computer saw no USB device at all, not even after waking and unlocking
+  it; the user thinks other phones do the same. Check whether the gadget
+  comes back on wake on each phone (the device controller's resume and
+  its VBUS or Type-C attach event while suspended), and fix it in the
+  kernel or in the USB gadget service, for every phone.
 - **Iris suspend crash on the RedMagic 11 Pro.** On 2026-11-30, devices-415,
   about 20 s after the video wallpaper stopped decoding, the runtime-PM
   worker's `iris_pm_suspend` → `iris_hfi_pm_suspend` →
@@ -10,6 +34,20 @@ not part of any device's configuration.
   with the block's power or clock off), and the phone reset. The console log
   is in the vault, `nx809j/crashes/ramoops-iris-20261130.txt`. Find which
   register `iris_vpu_prepare_pc` reads on SM8850 and what must be on first.
+- **FastRPC leaked dma-buf attachments across an ADSP restart.** On
+  2026-12-12, devices-556, Denial froze on the RedMagic 11 Pro when a
+  screenshot was taken: every dma-buf export and release waited on
+  `dmabuf_list_mutex`, which a `cat /sys/kernel/debug/dma_buf/bufinfo` had
+  died holding 60 s earlier (oops in `dma_buf_debug_show`, `dev_name()` of a
+  freed device). The ADSP had restarted twice at 31 s and 65 s of that boot
+  (`steinerd: sensor core lost`); FastRPC kept the context of adsprpcd's
+  in-flight listener call, and its map's attachment, after the compute-cb
+  device was freed. Fixed in perpetua 82dd1bfe47b8 (not pushed, in no
+  release yet); until a release carries it, any ADSP restart leaves such an
+  attachment, and reading `bufinfo` (`tools/phone-gpu-memory` does) can
+  wedge Denial. Still open: why the ADSP restarts twice early in some boots,
+  and maps an open file keeps outside a call (FASTRPC_IOCTL_MMAP, MEM_MAP),
+  which are still freed only at close, after the device is gone.
 - **A modeset on the lit RedMagic panel can leave it black.** On
   2026-12-10 21:14:22, devices-541, a CTM put on the lit CRTC (msm turns
   that into a full modeset to add the DSPP) logged `Turning OFF PHY while
@@ -40,10 +78,12 @@ not part of any device's configuration.
   computer's USB port (SDP) at 100 mA, less than the phone draws. A udev rule
   used to raise it to the 500 mA USB 2.0 allows. Fix it in the kernel's
   battery manager driver.
-- **Sleep.** The image turns suspend and hibernation off on every phone
-  (`image/rootfs/etc/systemd/sleep.conf.d/70-phone-no-sleep.conf`). When
-  suspend comes back, the kernel chooses the sleep state (the Edge 70 used
-  deep sleep, `mem`), not a device file.
+- **Sleep.** Suspend is off on every phone (`70-phone-sleep.conf` in
+  phonewave-system) unless the kernel's boot tail turns it on
+  (`devices/<codename>/boot/tail/systemd/sleep.conf.d/70-phone-sleep.conf`).
+  aston, nx809j, roadstr and tb373fu have it. Add the file to another phone's
+  tail once its FEATURES Suspend row says works; the kernel chooses the
+  state (`mem_sleep_default`), not a device file.
 - **Wi-Fi power saving and scan addresses.** The Edge 70 had two
   NetworkManager settings: power saving on (`wifi.powersave=3`) and random
   scan addresses off (`wifi.scan-rand-mac-address=no`). Power saving lowered

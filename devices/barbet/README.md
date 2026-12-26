@@ -49,9 +49,9 @@ also write the root image; `image/README.md` describes that step.
 
 The phone keeps its firmware in two places. The modem's files are in the
 booted slot's `modem` partition (vfat, `image/`), the same files the modem
-itself runs. The ADSP, the WLAN firmware the modem boots, the RT5514P DSP
-blobs and the WCN3990 patch/NVM are in `vendor_a` inside `super`, which no
-early mount reaches.
+itself runs. The ADSP, the compute DSP, the WLAN firmware the modem boots,
+the RT5514P DSP blobs and the WCN3990 patch/NVM are in `vendor_a` inside
+`super`, which no early mount reaches.
 
 `boot/tail/stock-firmware.conf` names the modem partition, its folder and
 the kernel's `.../modem/` target; `image/stock-firmware` mounts it read-only
@@ -66,27 +66,47 @@ calibration.
 | --- | --- | --- |
 | `modem.mdt`, `modem.b00`–`modem.b34` | the booted slot's `modem` partition, `image/` | `firmware/qcom/sm7250/google/barbet/modem/`, bound at boot |
 | `adsp.mdt`, `adsp.b00`–`adsp.b33` | `vendor_a/firmware/`, through the vault | `firmware/qcom/sm7250/google/barbet/adsp/` |
+| `cdsp.mdt`, `cdsp.b00`–`cdsp.b12` | `vendor_a/firmware/`, through the vault | `firmware/qcom/sm7250/google/barbet/cdsp/`, started by `remoteproc-start` |
 | `wlanmdsp.mbn`, `wlanmdsp.otaupdate`, `bdwlan.bin` | `vendor_a/firmware/`, through the vault | `firmware/qcom/sm7250/google/barbet/adsp/`, where tqftpserv finds them beside the ADSP's files |
 | `bdwlan-barbet.bin` | `vendor_a/firmware/`, through the vault | ath10k's `board.bin` and the generated `board-2.bin`, under `ath10k/WCN3990/hw1.0/barbet/` |
 | `rt5514p_dsp_fw{1..4}.bin` | `vendor_a/firmware/`, through the vault | the tail root, because the codec requests them by bare name |
 | `crbtfw32.tlv`, `crnv32.bin`, `crnv32u.bin` | `vendor_a/firmware/`, through the vault | `firmware/qca/` |
+| `a650_sqe.fw`, `a650_gmu.bin`, `a620_zap.mdt`, `a620_zap.b00`–`a620_zap.b02` | `vendor_a/firmware/`, through the vault | `firmware/qcom/`, the GPU's microcode and the board's zap shader |
+| `ipa_fws.mdt`, `ipa_fws.b00`–`ipa_fws.b04`, `ipa_fws.elf` | `vendor_a/firmware/`, through the vault | `firmware/qcom/sm7250/google/barbet/`, which the IPA driver loads itself |
+| `firmware-5.bin` | linux-firmware's `ath10k/WCN3990/hw1.0/`, through the vault | `ath10k/WCN3990/hw1.0/` |
 
-ath10k asks for `hw1.0/barbet/<file>` first and falls back to `hw1.0/<file>`
-(`ath10k_fetch_fw_file()`), so its `firmware-5.bin` is the image's
-linux-firmware copy and the tail carries only the board data.
+The image carries no linux-firmware, so the tail holds every file the
+kernel asks for. Without the GPU's microcode and zap shader the GPU does not
+start and Denial has no screen. ath10k asks for `hw1.0/barbet/<file>` first
+and falls back to `hw1.0/<file>` (`ath10k_fetch_fw_file()`), so the board
+data sits under `barbet/` and `firmware-5.bin` beside it.
 
 The modem's `image/` folder is 99,411,980 bytes; the vendor set the tail
-carries is about 28.5 MiB in 47 files. The modules and the tail
+carries is about 31.9 MiB in 61 files. The modules and the tail
 units are added to that. The `boot_b` partition is 96 MiB (100,663,296
 bytes); `android-v2` refuses an image that does not fit.
 
+The tail turns on dmail, whose `modem-setup` starts `rmtfs` and
+`tqftpserv` and then the modem, which boots the WLAN firmware: without it
+there is no `wlan0`. `dmail/device.toml` names the IPA v4.7's data
+endpoints: DPM's `rx` is the pipe the modem receives on, the AP's
+AP_MODEM_TX (2), and `tx` the AP's AP_MODEM_RX (16).
+
 The ADSP stays offline at boot because the kernel's `qcom,sm7250-adsp-pas`
 resource sets `.auto_boot = false` (`drivers/remoteproc/qcom_q6v5_pas.c`),
-and no unit starts it yet. It must start only after the modem has booted the
-WLAN firmware, so the order belongs to the modem service; that is
-[issue #10](https://github.com/denialwm/phonewave/issues/10). The same issue
-covers Bluetooth, which answers only after the WLAN has powered the combo
-chip.
+and it must start only after the modem has booted the WLAN firmware. dmail's
+`modem-setup` keeps that order
+([issue #10](https://github.com/denialwm/phonewave/issues/10)): it stops this
+ADSP before it starts the modem, then starts the ADSP once the WLAN firmware
+service is up, so the sensors and the sound card come up after Wi-Fi, at boot
+and after every modem restart.
+
+The compute DSP (CDSP) also stays off at boot; the tail's `phone.conf`
+names it in `remoteproc-start=`, so `remoteproc-start.service` starts it
+once udev has bound it. It has no ordering with the modem. TrustZone
+authenticates it only while its compute NoC path to memory is voted, which
+the kernel does from linux-perpetua #254 on; an older kernel fails with
+"failed to authenticate image and release reset" and the unit reports it.
 
 ## Audio
 
@@ -100,21 +120,20 @@ QUIN_TDM_RX_0 Audio Mixer MultiMedia2  on   # playback, hw:0,1
 MultiMedia1 Mixer PRIMARY_TDM_TX_0     on   # capture, hw:0,0
 ASI1 Sel                               Left
 Amp Gain Volume                        16
-Digital Volume Control                 90
+Digital Volume Control                 104
 Stereo1 DMIC Mux                       DMIC1
 Sto1 ADC MIXL DMIC Switch              on
-ADC1 Capture Volume                    23
+ADC1 Capture Volume                    63
 ```
 
 It is a UCM profile, `services/audio/ucm/ucm2/Qualcomm/sm7250/barbet`,
 selected by the card's `sm7250` driver and `barbet` name. WirePlumber applies
 it; the ALSA restore units must not write a different saved route over it,
-so the tail carries a drop-in that keeps only `alsa-restore.service`'s store
-at shutdown.
+so every image keeps only `alsa-restore.service`'s store at shutdown
+(`image/rootfs`).
 
-The ADSP is not started yet (issue #10), so this image has no `barbet` card
-until that order lands. Microphone capture also carried a DC offset in the
-bring-up.
+The `barbet` card appears once `modem-setup` has started the ADSP.
+Microphone capture also carried a DC offset in the bring-up.
 
 ## Sensors
 
@@ -138,12 +157,32 @@ name in linux-firmware, and the controller needs the set that matches this
 ROM. `build-boot.sh` takes them from the vault, which is populated from the
 phone's `vendor_a`.
 
-The controller answers only after the WLAN firmware has powered the combo
-chip, so the boot-time serdev probe fails. The kernel disables the QCA
-in-band-sleep handshake for this board; with it enabled, standard HCI
-commands time out and the controller dumps, taking the shared Wi-Fi with it.
-The rebind that would bring Bluetooth up after Wi-Fi is part of issue #10,
-so no device script ships here.
+The boot-time setup, before the root file system, finds no patch and leaves
+the controller on its ROM; bluetoothd's power-on sets it up again with the
+patch and the factory address. That setup does not wait for the modem: the
+controller keeps running while the modem boots the WLAN firmware.
+
+The controller follows the QCA in-band-sleep handshake but does not wake from
+deep sleep, so the device tree sets `qcom,no-deep-sleep`
+(denialwm/linux-perpetua#110). With deep sleep on, it stops answering
+after two seconds of idle and the next command crashes it.
+
+## Clock
+
+The PM8150's RTC keeps counting while the phone is off, but from a base of
+its own (it read 1971 in December 2026), and the device tree grants no
+`allow-set-time`, so Linux cannot set it. The tail turns on rtc-offset
+(services/clock/rtc-offset), which keeps the difference in
+`/var/lib/rtc-offset` and puts the clock right at boot, before NTP answers.
+
+## USB power
+
+The DWC3 controller, its Qualcomm glue and the HS PHY forbid runtime PM, so
+with no cable attached they stayed powered, and the PHY kept the RPMh XO clock
+on through suspend. The tail's `phone.conf` names all three in
+`runtime-pm-auto=`. It needs the kernel's Type-C port (linux-perpetua #201),
+which tells the controller the cable is gone, and the glue's resume fix
+(#203), without which USB does not come back after a suspend.
 
 ## Notes
 
@@ -151,5 +190,7 @@ so no device script ships here.
   coulomb count.
 - The kernel suspends (s2idle) and wakes on the RTC. Nothing suspends the
   phone on its own yet; the idle policy belongs to Denial.
-- Microphone capture is mono and still partial: the RT5514P DSP loads and
-  streams, but the samples carry a DC offset.
+- Microphone capture is mono, 32 kHz. The DC offset of the bring-up went with
+  the PRI TDM data delay (linux-perpetua, `qcom,tdm-data-delay = <2>`). At
+  0 dB the mics were quiet (noise floor -88 dBFS), so the UCM sets ADC1 to
+  +24 dB (phonewave#73).
