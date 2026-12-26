@@ -4,37 +4,52 @@
 role = "ultrawide"
 zoom = 0.6
 
-# Stock AWB reference points (blackbody and daylight); "High CCT" stores no
-# temperature, 10000 K is assumed.
+# Stock Oplus CTEMPWB table (awb_parameter_hummer*.bin +0x6e60),
+# original per-CCT WB pre-gain converted to neutral raw ratios rg=1/R, bg=1/B.
 [[locus]]
-ct = 2300.0
-rg = 1.0200
-bg = 0.3170
+ct = 1500.0
+rg = 1.2674
+bg = 0.2355
 
 [[locus]]
-ct = 2850.0
-rg = 0.8360
-bg = 0.3780
+ct = 2200.0
+rg = 0.9574
+bg = 0.3107
+
+[[locus]]
+ct = 2700.0
+rg = 0.7611
+bg = 0.374
+
+[[locus]]
+ct = 4000.0
+rg = 0.5624
+bg = 0.4718
+
+[[locus]]
+ct = 4150.0
+rg = 0.505
+bg = 0.4336
 
 [[locus]]
 ct = 5000.0
-rg = 0.5450
-bg = 0.5790
+rg = 0.4846
+bg = 0.6219
 
 [[locus]]
 ct = 6500.0
-rg = 0.4690
-bg = 0.6970
+rg = 0.4336
+bg = 0.7083
 
 [[locus]]
 ct = 7500.0
-rg = 0.4380
-bg = 0.7850
+rg = 0.3906
+bg = 0.8149
 
 [[locus]]
-ct = 10000.0
-rg = 0.2150
-bg = 1.2370
+ct = 12000.0
+rg = 0.2161
+bg = 1.2104
 
 # CCM table from stock com.qti.tuned cc13_ofe_v2 (lux-index band x CCT).
 [[ccm]]
@@ -1057,6 +1072,7 @@ y = [
     0.775047, 0.773414, 0.789085, 0.801406, 0.787030, 0.813664, 0.807467, 0.849388, 0.827019, 0.821964, 0.823063, 0.826679,
     0.830862, 0.836147, 0.837668, 0.847288, 0.835212, 0.864919, 0.811025, 0.816851, 0.823151, 0.793326, 0.801264, 0.783281,
 ]
+
 
 
 

@@ -7,37 +7,52 @@ role = "main"
 travel = [0, 1023]
 start = 511
 
-# Stock AWB reference points (blackbody and daylight); "High CCT" stores no
-# temperature, 10000 K is assumed.
+# Stock Oplus CTEMPWB table (awb_parameter_hummer*.bin +0x6e60),
+# original per-CCT WB pre-gain converted to neutral raw ratios rg=1/R, bg=1/B.
 [[locus]]
-ct = 2300.0
-rg = 1.0200
-bg = 0.3170
+ct = 1500.0
+rg = 1.1959
+bg = 0.2126
 
 [[locus]]
-ct = 2850.0
-rg = 0.8360
-bg = 0.3780
+ct = 2200.0
+rg = 0.846
+bg = 0.321
+
+[[locus]]
+ct = 2700.0
+rg = 0.6802
+bg = 0.38
+
+[[locus]]
+ct = 4000.0
+rg = 0.5509
+bg = 0.4616
+
+[[locus]]
+ct = 4150.0
+rg = 0.495
+bg = 0.42
 
 [[locus]]
 ct = 5000.0
-rg = 0.5450
-bg = 0.5790
+rg = 0.441
+bg = 0.59
 
 [[locus]]
 ct = 6500.0
-rg = 0.4690
-bg = 0.6970
+rg = 0.38
+bg = 0.6906
 
 [[locus]]
 ct = 7500.0
-rg = 0.4380
-bg = 0.7850
+rg = 0.3362
+bg = 0.7604
 
 [[locus]]
-ct = 10000.0
-rg = 0.2150
-bg = 1.2370
+ct = 12000.0
+rg = 0.2708
+bg = 0.8882
 
 # CCM table from stock com.qti.tuned cc13_ofe_v2 (lux-index band x CCT).
 [[ccm]]
