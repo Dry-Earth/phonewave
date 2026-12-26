@@ -1427,8 +1427,7 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
         return;
     }
     let light = project(colour, &mut rg, &mut bg).0;
-    let mired = 1e6 / rendering.light;
-    rendering.light = 1e6 / (mired + (1e6 / light - mired) * AWB_SPEED);
+    rendering.light += (light - rendering.light) * AWB_SPEED;
     rendering.ct = shown_ct(rendering.light);
     if let Some(wb) = wb_gain_at(colour, rendering.ct) {
         rendering.wb = wb;
@@ -1447,8 +1446,7 @@ fn shown_ct(light: f32) -> f32 {
     if light >= SHOWN_CT {
         return light;
     }
-    let (from, to) = (1e6 / light, 1e6 / SHOWN_CT);
-    1e6 / (from + (to - from) * KEEP_WARM)
+    light + (SHOWN_CT - light) * KEEP_WARM
 }
 
 /// Stock CTEMPWB white balance gains at `ct` kelvin, linearly interpolated
@@ -1479,14 +1477,13 @@ fn wb_gain_at(colour: &Colour, ct: f32) -> Option<[f32; 3]> {
 /// The grey of the locus at `ct` kelvin, interpolated in mired.
 fn locus_at(colour: &Colour, ct: f32) -> (f32, f32) {
     let locus = &colour.locus;
-    let mired = 1e6 / ct;
     let upper = locus
         .iter()
         .position(|point| point.ct >= ct)
         .unwrap_or(locus.len() - 1)
         .max(1);
     let (a, b) = (&locus[upper - 1], &locus[upper]);
-    let t = ((mired - 1e6 / a.ct) / (1e6 / b.ct - 1e6 / a.ct)).clamp(0.0, 1.0);
+    let t = ((ct - a.ct) / (b.ct - a.ct)).clamp(0.0, 1.0);
     (a.rg + (b.rg - a.rg) * t, a.bg + (b.bg - a.bg) * t)
 }
 
@@ -1501,8 +1498,10 @@ fn project(colour: &Colour, rg: &mut f32, bg: &mut f32) -> (f32, f32) {
         let (px, py) = (a.rg + t * dx, a.bg + t * dy);
         let distance = ((*rg - px).powi(2) + (*bg - py).powi(2)).sqrt();
         if distance < best.0 {
-            let mired = 1e6 / a.ct + t * (1e6 / b.ct - 1e6 / a.ct);
-            best = (distance, px, py, 1e6 / mired);
+            // Stock AWB tables are keyed and interpolated linearly in CCT,
+            // so project to a linear CCT too (not mired).
+            let ct = a.ct + t * (b.ct - a.ct);
+            best = (distance, px, py, ct);
         }
     }
     *rg = best.1;
