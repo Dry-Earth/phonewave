@@ -724,13 +724,43 @@ fn worker_threads(rows: usize) -> usize {
 /// Denoise, sharpen and normalized noise level for a sensitivity (analogue
 /// times digital gain). Dark, high-gain frames trade sharpening for stronger
 /// noise reduction; the tiny macro sensor gets a little more still.
-pub fn finish_strengths(sensitivity: f32, macro_camera: bool) -> (f32, f32, f32) {
+/// When the calibration carries stock ASF/ANR hints, its gain band sets the
+/// sharpening target and denoise floor instead of the generic curve.
+pub fn finish_strengths(
+    camera: &Camera,
+    sensitivity: f32,
+    gain: f32,
+) -> (f32, f32, f32) {
+    let macro_camera = camera.role == Some(crate::camera::Role::Macro);
     let noise = (sensitivity.max(1.0).log2() / 7.0).clamp(0.0, 1.0);
     let mut denoise = 0.30 + 0.60 * noise;
     let mut sharpen = 0.72 - 0.58 * noise;
     if macro_camera {
         denoise = (denoise + 0.08).min(0.96);
         sharpen = (sharpen - 0.06).max(0.08);
+    }
+    if !camera.colour.finish.is_empty() {
+        let chosen = camera
+            .colour
+            .finish
+            .iter()
+            .find(|f| gain >= f.gain[0] && gain <= f.gain[1])
+            .or_else(|| {
+                camera.colour.finish.iter().min_by(|a, b| {
+                    let da = if gain < a.gain[0] { a.gain[0] - gain } else if gain > a.gain[1] { gain - a.gain[1] } else { 0.0 };
+                    let db = if gain < b.gain[0] { b.gain[0] - gain } else if gain > b.gain[1] { gain - b.gain[1] } else { 0.0 };
+                    da.total_cmp(&db)
+                })
+            });
+        if let Some(f) = chosen {
+            // Stock ASF still sharpens at high gain, paired with stock ANR.
+            let target = f.sharpen * (1.0 - 0.35 * noise);
+            sharpen = target.max(0.08);
+            denoise = denoise.max(f.denoise);
+            if macro_camera {
+                denoise = (denoise + 0.04).min(0.96);
+            }
+        }
     }
     (sharpen, denoise, noise)
 }

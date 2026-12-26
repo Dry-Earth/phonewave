@@ -184,6 +184,17 @@ pub struct Shading {
     pub lux: Option<[f32; 2]>,
 }
 
+/// Stock ASF/ANR finish hint for an analogue gain band: sharpening target
+/// (normalized stock ASF positive-gain average) and denoise floor (from the
+/// stock ANR threshold trend).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Finish {
+    pub gain: [f32; 2],
+    pub sharpen: f32,
+    pub denoise: f32,
+}
+
 pub struct Colour {
     /// Grey under the known illuminants, warm to cool; empty when the
     /// camera has no tuning, which leaves white balance to grey world.
@@ -193,6 +204,8 @@ pub struct Colour {
     pub ccms: Vec<Ccm>,
     /// Lens shading by colour temperature, warm to cool; empty for none.
     pub shading: Vec<Shading>,
+    /// Stock ASF/ANR finish hints by analogue gain band.
+    pub finish: Vec<Finish>,
 }
 
 impl Colour {
@@ -207,6 +220,7 @@ impl Colour {
                 lux: None,
             }],
             shading: Vec::new(),
+            finish: Vec::new(),
         }
     }
 }

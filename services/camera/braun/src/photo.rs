@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::io::Write;
 
-use crate::camera::{Camera, Role, place, turned};
+use crate::camera::{Camera, place, turned};
 use crate::isp::{self, Rendering, Shader, TONE_RANGE, Tone, lift};
 
 /// Frames are aligned by up to this many cells (2x2 sensor pixels).
@@ -419,8 +419,8 @@ pub fn develop(
         Some(size) => fit(pixels, out_width, out_height, size),
         None => (pixels, out_width, out_height),
     };
-    let macro_camera = camera.role == Some(Role::Macro);
-    let (sharpen, denoise, noise) = isp::finish_strengths(sensitivity, macro_camera);
+    let gain = sensitivity / digital.max(1e-3);
+    let (sharpen, denoise, noise) = isp::finish_strengths(camera, sensitivity, gain);
     isp::finish_rgb(&mut pixels, out_width, out_height, sharpen, denoise, noise);
     let mut file = std::io::BufWriter::new(out);
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, QUALITY)
