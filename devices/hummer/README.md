@@ -24,7 +24,11 @@ and the `oneplus,hummer-aa590` panel driver).
 
 ## Boot tail
 
-`boot/tail/` is merged into the erofs tail after the kernel (`image/boot-tail`):
+`boot/tail/` is merged into the erofs tail after the kernel (`image/boot-tail`).
+Vendor firmware/TA binaries (`firmware/`) and hummer camera calibrations
+(`braun/*.toml`) are private and injected into the tail at build time from
+`Dry-Earth/hummer-ace5pro-tuning` (see Build below); they are not in this
+public tree.
 
 - `stock-firmware.conf` + `stock-firmware.sha256`: binds the ADSP/CDSP
   firmware from the booted slot's `modem` partition (`image/` folder) to
@@ -102,19 +106,21 @@ the mainline driver; `bdwlan.eXX` are per-board variants of the reference
 `boot_b`, firmware/tail, boot output) and `image/boot-tail`.
 
 The four per-camera calibration files (`imx906.toml`, `imx355.toml`,
-`ov02b10.toml`, `imx471.toml`) contain stock-derived private tuning data and
+`ov02b10.toml`, `imx471.toml`) and the stock vendor firmware/TA files
+(`firmware/jiiov/`, `firmware/ath12k/`, `firmware/qca/`,
+`firmware/qcom/`, `firmware/sipa.bin`) contain stock-derived private data and
 are not stored in this public repository. They live in the private
-`Dry-Earth/hummer-ace5pro-tuning` repository under `camera/toml/` and are
-injected into the boot tail at build time: `build-boot.sh` uses
-`HUMMER_TUNING_DIR` when set, otherwise shallow-clones the private repository
-from `HUMMER_TUNING_REPO` (default
+`Dry-Earth/hummer-ace5pro-tuning` repository under `camera/toml/` and
+`firmware/` and are injected into the boot tail at build time:
+`build-boot.sh` uses `HUMMER_TUNING_DIR` when set, otherwise shallow-clones
+the private repository from `HUMMER_TUNING_REPO` (default
 `git@github.com:Dry-Earth/hummer-ace5pro-tuning.git`) using the caller's git
 credentials.
 
 The `.github/workflows/hummer.yml` workflow of the linux-perpetua fork also
 packs the tail into the `linux-perpetua-hummer-<sha>` artifact
 (`release/tail.erofs`): it checks out this repository's `hummer` branch, adds
-the calibrations from the private tuning repository (using the
+the calibrations and firmware from the private tuning repository (using the
 `HUMMER_TUNING_TOKEN` Actions secret), and runs
 `phonewave/image/boot-tail release/devices-1-hummer
 phonewave/devices/hummer/boot/tail release/tail.erofs`.
