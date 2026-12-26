@@ -288,6 +288,7 @@ impl Session {
             }
         });
         let mut exposure = Exposure::of(20_000.0, &camera);
+        let mut manual_exposure: Option<(f32, f32)> = None;
         device
             .expose(exposure.lines, exposure.gain)
             .map_err(failed)?;
@@ -423,6 +424,22 @@ impl Session {
                             *held = false;
                         }
                     }
+                    Request::Exposure(setting) => {
+                        match setting {
+                            Some((exposure_us, gain)) => {
+                                manual_exposure = Some((exposure_us, gain));
+                                exposure = Exposure::manual(exposure_us, gain, &camera);
+                                device
+                                    .expose(exposure.lines, exposure.gain)
+                                    .map_err(failed)?;
+                            }
+                            None => {
+                                manual_exposure = None;
+                                since_exposure = AE_EVERY;
+                            }
+                        }
+                        exposure_stable = 0;
+                    }
                     Request::Shoot(shot, size) => {
                         self.shoot(shot, size, fds, &mut device, exposure, &rendering)
                             .map_err(failed)?;
@@ -501,7 +518,8 @@ impl Session {
             }
             since_exposure += 1;
             let mut ae_changed = false;
-            if since_exposure >= AE_EVERY
+            if manual_exposure.is_none()
+                && since_exposure >= AE_EVERY
                 && let Some(next) = isp::meter(&stats, exposure, &camera)
             {
                 exposure = next;

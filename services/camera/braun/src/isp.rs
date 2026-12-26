@@ -79,6 +79,22 @@ impl Exposure {
         Self::of_with_max(total, camera, camera.max_lines)
     }
 
+    /// Manual exposure: fixed exposure time (microseconds) and analogue gain.
+    pub fn manual(exposure_us: f32, gain: f32, camera: &Camera) -> Self {
+        let min_time = camera.min_lines as f32 * camera.line_us;
+        let max_time = camera.max_lines as f32 * camera.line_us;
+        let time = exposure_us.clamp(min_time, max_time);
+        let step = camera.line_step.max(1);
+        let lines = ((time / camera.line_us) as u32 / step * step)
+            .clamp(camera.min_lines, camera.max_lines);
+        let gain = camera.applied_gain(gain.clamp(1.0, camera.max_gain));
+        Self {
+            lines,
+            gain,
+            digital: 1.0,
+        }
+    }
+
     /// Like `of`, but allowing up to `max_lines` exposure lines (a photo's
     /// long frames raise the sensor's vertical blanking to collect more light).
     pub fn of_with_max(total: f32, camera: &Camera, max_lines: u32) -> Self {
