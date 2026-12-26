@@ -37,7 +37,7 @@ impl GyroReader {
                         "/org/steinerd",
                         "org.steinerd.Sensors1",
                     )?;
-                    let _: zbus::zvariant::OwnedValue = proxy.call("Claim", &("gyro",))?;
+                    let _: () = proxy.call("Claim", &("gyro",))?;
                     Ok(proxy)
                 })();
                 let proxy = match setup {
@@ -59,8 +59,7 @@ impl GyroReader {
                     }
                     std::thread::sleep(Duration::from_millis(12));
                 }
-                let _: zbus::Result<zbus::zvariant::OwnedValue> =
-                    proxy.call("Release", &("gyro",));
+                let _: zbus::Result<()> = proxy.call("Release", &("gyro",));
             })
             .ok();
         Self {
