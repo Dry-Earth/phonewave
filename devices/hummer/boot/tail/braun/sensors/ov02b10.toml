@@ -4,3 +4,8 @@ black = 64
 white = 1000
 analogue_gain = { m0 = 1, c0 = 0, m1 = 0, c1 = 16 }
 max_gain = 16
+# The driver's pixel rate and HTS imply 5.93 us lines, but the sensor runs
+# 1208-line frames at about 29 fps: its real line is about 28 us. Without
+# this, auto exposure thinks its 1201-line ceiling is 7 ms instead of 34 ms
+# and overextends vertical blanking (dropping preview to ~6 fps).
+line_us = 28.0
