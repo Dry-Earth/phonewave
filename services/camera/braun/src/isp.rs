@@ -351,6 +351,10 @@ const DNG_TONE_Y: [f32; 128] = [
     0.987960, 0.989870, 0.991690, 0.993490, 0.995170, 0.996860, 0.998450, 1.000000,
 ];
 const TONE_INPUT_SCALE: f32 = 2.0 / 3.0;
+/// Input scale for the stock gamma152 LUT. Its 10-bit input expects stock
+/// ISP tone mapping before it; 0.90 puts 18% scene light at the same display
+/// code as the DNG curve did while clipping near raw sensor clipping.
+const GAMMA_INPUT_SCALE: f32 = 0.90;
 /// Scene light shown as white.
 pub const TONE_RANGE: f32 = 4.0;
 /// 2^-13 in IEEE-754 f32 bits: below this, `srgb(tone_curve(v)) * 255 < 0.02`.
@@ -377,8 +381,7 @@ impl Tone {
 
     /// `gamma` is the stock 257-sample 10-bit LUT: linear light 0..1 (sample
     /// step 1/256) to display-encoded 0..1023. Scene light is scaled by
-    /// `TONE_INPUT_SCALE` into the LUT just as into the DNG curve, so the
-    /// metered exposure and white point stay where AE expects them.
+    /// `GAMMA_INPUT_SCALE` so metered midtones match the previous DNG curve.
     pub fn with_gamma(gamma: Option<&[f32]>) -> Self {
         let mut lut = Vec::with_capacity(TONE_LUT_LEN);
         lut.push(0);
@@ -387,7 +390,7 @@ impl Tone {
             let bits = TONE_BIT_BASE + ((index as u32) << TONE_BIT_SHIFT);
             let light = f32::from_bits(bits).min(TONE_RANGE);
             let code = if let Some(g) = gamma {
-                let position = (light * TONE_INPUT_SCALE).clamp(0.0, 1.0) * 256.0;
+                let position = (light * GAMMA_INPUT_SCALE).clamp(0.0, 1.0) * 256.0;
                 let i = (position.floor() as usize).min(255);
                 let t = position - i as f32;
                 let value = g[i] + (g[i + 1] - g[i]) * t;
