@@ -1148,6 +1148,16 @@ pub fn stats_from_raw(
     }
 }
 
+/// The upright size of the preview `preview` renders for `camera` at
+/// `zoom`: what a recording receives as its input frames.
+pub fn preview_size(camera: &Camera, zoom: f32) -> (usize, usize) {
+    let cells_x = camera.width as usize / 2;
+    let cells_y = camera.height as usize / 2;
+    let (seen_x, seen_y) = cropped(cells_x, cells_y, zoom);
+    let step = seen_x.div_ceil(PREVIEW_CELLS).max(1);
+    turned(seen_x / step, seen_y / step, camera.rotation)
+}
+
 /// The most bytes a preview of `camera` takes, at any zoom: it is at most
 /// `PREVIEW_CELLS` wide, in the frame's aspect.
 pub fn largest_preview(camera: &Camera) -> usize {

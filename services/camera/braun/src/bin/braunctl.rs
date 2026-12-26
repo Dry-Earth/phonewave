@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use braun::camera;
 use braun::client::{self, Session};
-use braun::proto::{Reply, Request};
+use braun::proto::{Reply, Request, VideoCodec};
 use braun::torch;
 
 const USAGE: &str = "usage:
@@ -14,6 +14,8 @@ const USAGE: &str = "usage:
   braunctl cameras            the cameras braun offers
   braunctl preview ID FILE    one preview frame, as a PPM
   braunctl shot ID FILE       a photo, as a JPEG
+  braunctl record ID FILE [SECONDS] [WIDTHxHEIGHT] [h264|hevc]
+                              a video, as an MP4 (5 s, 1920x1080, h264)
   braunctl torch on|off [LEVEL]  set the rear flash torch (LEVEL 1..255, default 96)";
 
 /// Frames to stream before a preview or a photo, so exposure, white
@@ -31,6 +33,24 @@ fn main() -> ExitCode {
         ["cameras"] => cameras(),
         ["preview", id, file] => preview(id, file),
         ["shot", id, file] => shot(id, file),
+        ["record", id, file] => record(id, file, 5.0, None, VideoCodec::H264),
+        ["record", id, file, seconds] => {
+            record(id, file, parse_seconds(seconds)?, None, VideoCodec::H264)
+        }
+        ["record", id, file, seconds, size] => record(
+            id,
+            file,
+            parse_seconds(seconds)?,
+            Some(parse_size(size)?),
+            VideoCodec::H264,
+        ),
+        ["record", id, file, seconds, size, codec] => record(
+            id,
+            file,
+            parse_seconds(seconds)?,
+            Some(parse_size(size)?),
+            parse_codec(codec)?,
+        ),
         ["torch", "on"] => set_torch(torch::DEFAULT_LEVEL),
         ["torch", "off"] => set_torch(0),
         ["torch", "on", level] => match level.parse::<u8>() {
@@ -203,6 +223,99 @@ fn settled(session: &mut Session, id: &str) -> Result<(Vec<u8>, u32, u32), Strin
             Some(_) | None => {}
         }
     }
+}
+
+fn parse_seconds(text: &str) -> Result<f32, String> {
+    match text.parse::<f32>() {
+        Ok(seconds) if seconds > 0.0 && seconds <= 3600.0 => Ok(seconds),
+        _ => Err(format!("not a number of seconds: {text}")),
+    }
+}
+
+fn parse_size(text: &str) -> Result<(u32, u32), String> {
+    let parsed = text
+        .split_once(['x', 'X'])
+        .and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?)));
+    parsed.ok_or_else(|| format!("not a size: {text}"))
+}
+
+fn parse_codec(text: &str) -> Result<VideoCodec, String> {
+    match text {
+        "h264" => Ok(VideoCodec::H264),
+        "hevc" | "h265" => Ok(VideoCodec::Hevc),
+        _ => Err(format!("not a video codec: {text}")),
+    }
+}
+
+fn record(
+    id: &str,
+    file: &str,
+    seconds: f32,
+    size: Option<(u32, u32)>,
+    codec: VideoCodec,
+) -> Result<(), String> {
+    let mut session = Session::connect().map_err(|error| format!("braun: {error}"))?;
+    settled(&mut session, id)?;
+    let output = std::fs::File::create(file).map_err(|error| format!("{file}: {error}"))?;
+    let (width, height) = size.unwrap_or((0, 0));
+    let started = Instant::now();
+    session
+        .send(
+            &Request::Record {
+                codec,
+                width,
+                height,
+                fps: 0,
+                bitrate_kbps: 0,
+            },
+            &[output.as_fd()],
+        )
+        .map_err(|error| error.to_string())?;
+    drop(output);
+    let mut recording = false;
+    let mut stop_sent = false;
+    let mut stop_at = started + Duration::from_secs_f32(seconds);
+    let deadline = stop_at + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        match session.next(true).map_err(|error| error.to_string())? {
+            Some(Reply::Recording {
+                width,
+                height,
+                fps,
+                codec,
+            }) => {
+                recording = true;
+                // The requested time counts from when recording really starts.
+                stop_at = Instant::now() + Duration::from_secs_f32(seconds);
+                eprintln!(
+                    "braunctl: recording {width}x{height} at {fps} fps, {}",
+                    codec.name()
+                );
+            }
+            Some(Reply::Recorded { frames, bytes }) => {
+                eprintln!(
+                    "braunctl: {file} after {:.2} s: {frames} frames, {bytes} bytes",
+                    started.elapsed().as_secs_f32()
+                );
+                return Ok(());
+            }
+            Some(Reply::RecordFailed(error)) => return Err(error),
+            Some(Reply::Frame { slot, .. }) => {
+                session
+                    .send(&Request::Release(slot), &[])
+                    .map_err(|error| error.to_string())?;
+                if recording && !stop_sent && Instant::now() >= stop_at {
+                    session
+                        .send(&Request::RecordStop, &[])
+                        .map_err(|error| error.to_string())?;
+                    stop_sent = true;
+                }
+            }
+            Some(Reply::Failed(_, error)) => return Err(error),
+            Some(_) | None => {}
+        }
+    }
+    Err("the recording did not finish in time".into())
 }
 
 fn preview(id: &str, file: &str) -> Result<(), String> {

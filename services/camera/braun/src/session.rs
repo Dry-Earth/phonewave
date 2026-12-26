@@ -19,6 +19,7 @@ use crate::isp::{self, Exposure, Rendering, Tone};
 use crate::photo::{self, Group};
 use crate::proto::{self, Reply, Request, Shared};
 use crate::torch::Torch;
+use crate::video::{self, Recorder};
 
 /// Frames the sensor takes to apply new exposure controls, plus one.
 const SETTLE: usize = 3;
@@ -241,6 +242,10 @@ impl Session {
                     &self.socket,
                     &Reply::Failed(shot, "no camera is open".into()),
                 ),
+                Request::Record { .. } | Request::RecordStop => tell(
+                    &self.socket,
+                    &Reply::RecordFailed("no camera is open".into()),
+                ),
                 Request::Close => self.set_torch(0),
                 Request::Focus(..) | Request::Release(_) => {}
             }
@@ -306,6 +311,7 @@ impl Session {
         let mut since_exposure = 0;
         let mut exposure_stable = 0u32;
         let mut sequence = 0u64;
+        let mut recorder: Option<Recorder> = None;
         let mut af_best = 0.0f32;
         let mut af_cooldown = 0u32;
         let mut af_low = 0u32;
@@ -330,8 +336,62 @@ impl Session {
                         self.set_torch(0);
                         return Ok(Stop::Close);
                     }
-                    Request::Zoom(zoom) => self.zoom = zoom,
+                    Request::Zoom(zoom) => {
+                        // The encoder's input size is fixed for the whole
+                        // recording; zoom is back once it stops.
+                        if recorder.is_none() {
+                            self.zoom = zoom;
+                        }
+                    }
                     Request::Torch(level) => self.set_torch(level),
+                    Request::Record {
+                        codec,
+                        width,
+                        height,
+                        fps,
+                        bitrate_kbps,
+                    } => {
+                        let reply = if recorder.is_some() {
+                            Reply::RecordFailed("already recording".into())
+                        } else if let Some(file) = fds.into_iter().next().map(File::from) {
+                            let (input_w, input_h) = isp::preview_size(&camera, self.zoom);
+                            match video::Settings::resolve(
+                                codec,
+                                width,
+                                height,
+                                fps,
+                                bitrate_kbps,
+                            )
+                            .and_then(|settings| {
+                                Recorder::start(settings, input_w, input_h, file)
+                                    .map(|recorder| (settings, recorder))
+                            }) {
+                                Ok((settings, rec)) => {
+                                    recorder = Some(rec);
+                                    Reply::Recording {
+                                        width: settings.width,
+                                        height: settings.height,
+                                        fps: settings.fps,
+                                        codec: settings.codec,
+                                    }
+                                }
+                                Err(error) => Reply::RecordFailed(error),
+                            }
+                        } else {
+                            Reply::RecordFailed("no file for the recording".into())
+                        };
+                        tell(&self.socket, &reply);
+                    }
+                    Request::RecordStop => {
+                        let reply = match recorder.take() {
+                            Some(rec) => match rec.stop() {
+                                Ok((frames, bytes)) => Reply::Recorded { frames, bytes },
+                                Err(error) => Reply::RecordFailed(error),
+                            },
+                            None => Reply::RecordFailed("nothing is being recorded".into()),
+                        };
+                        tell(&self.socket, &reply);
+                    }
                     Request::Focus(x, y) => {
                         if let Some(lens) = &camera.lens {
                             sweep = Some(Sweep::coarse(x, y, lens));
@@ -409,6 +469,18 @@ impl Session {
             let macro_camera = camera.role == Some(Role::Macro);
             let (sharpen, denoise, noise) = isp::finish_strengths(sensitivity, macro_camera);
             isp::finish_bgra(bgra, pw, ph, sharpen, denoise, noise);
+            let encoder_left = recorder.as_mut().is_some_and(|rec| rec.exited());
+            if encoder_left {
+                let rec = recorder.take().expect("recorder is active");
+                let reply = match rec.stop() {
+                    Ok((frames, bytes)) => Reply::Recorded { frames, bytes },
+                    Err(error) => Reply::RecordFailed(error),
+                };
+                tell(&self.socket, &reply);
+            }
+            if let Some(rec) = &recorder {
+                rec.push(bgra);
+            }
             since_exposure += 1;
             let mut ae_changed = false;
             if since_exposure >= AE_EVERY
