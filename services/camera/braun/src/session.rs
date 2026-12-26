@@ -33,13 +33,15 @@ const BRACKET: [(f32, usize); 3] = [(2.0, 8), (0.25, 4), (1.0 / 16.0, 4)];
 /// best coarse position. The steps are for a travel of `TRAVEL` positions
 /// and scale with the lens's.
 const COARSE: u32 = 120;
-const FINE: u32 = 20;
+const FINE: u32 = 10;
 /// Frames AE and AWB must have been unchanged before the focus sweep starts.
 const SETTLED_FRAMES: u32 = 4;
 const TRAVEL: u32 = 1023;
-/// Continuous autofocus: after a sweep, if the sharpness at the chosen focus
-/// stays below this share of the sweep's best for this many frames, sweep
-/// again. The cooldown keeps small scene fluctuations from hunting.
+/// Continuous autofocus: after a sweep, if the sharpness of the last focus
+/// region stays below this share of the sweep's best for this many frames,
+/// sweep again there. The cooldown keeps small scene fluctuations from
+/// hunting. A photo waits for (or starts) a sweep on the same region so it is
+/// never taken with the lens mid-sweep.
 const REFOCUS_RATIO: f32 = 0.65;
 const REFOCUS_FRAMES: u32 = 10;
 const REFOCUS_COOLDOWN: u32 = 30;
@@ -295,10 +297,11 @@ impl Session {
             .expose(exposure.lines, exposure.gain)
             .map_err(failed)?;
         let mut rendering = Rendering::neutral(&camera.colour);
+        let mut af_roi = (0.5f32, 0.5f32);
         let mut sweep = camera
             .lens
             .as_ref()
-            .map(|lens| Sweep::coarse(0.5, 0.5, lens));
+            .map(|lens| Sweep::coarse(af_roi.0, af_roi.1, lens));
         let mut focus = camera.lens.as_ref().map_or(0, |lens| lens.start);
         device.focus(focus).map_err(failed)?;
 
@@ -323,6 +326,8 @@ impl Session {
         let mut af_best = 0.0f32;
         let mut af_cooldown = 0u32;
         let mut af_low = 0u32;
+        // A photo that is waiting for the lens sweep to finish.
+        let mut pending_shot: Option<(u32, Option<(u32, u32)>, Vec<OwnedFd>)> = None;
         loop {
             if WANTED.load(Ordering::SeqCst) != self.id {
                 tell(
@@ -341,6 +346,12 @@ impl Session {
                     Request::Open(next) if next != id => return Ok(Stop::Open(next)),
                     Request::Open(_) => {}
                     Request::Close => {
+                        if let Some((shot, _, _)) = pending_shot.take() {
+                            tell(
+                                &self.socket,
+                                &Reply::Failed(shot, "the camera closed before the photo".into()),
+                            );
+                        }
                         self.set_torch(0);
                         return Ok(Stop::Close);
                     }
@@ -414,6 +425,7 @@ impl Session {
                     }
                     Request::Focus(x, y) => {
                         if let Some(lens) = &camera.lens {
+                            af_roi = (x, y);
                             sweep = Some(Sweep::coarse(x, y, lens));
                             af_best = 0.0;
                             af_cooldown = 0;
@@ -442,14 +454,31 @@ impl Session {
                         exposure_stable = 0;
                     }
                     Request::Shoot(shot, size) => {
-                        self.shoot(shot, size, fds, &mut device, exposure, &rendering)
-                            .map_err(failed)?;
-                        // Back to the preview's exposure.
-                        device
-                            .expose(exposure.lines, exposure.gain)
-                            .map_err(failed)?;
-                        since_exposure = 0;
-                        exposure_stable = 0;
+                        if pending_shot.is_some() {
+                            tell(
+                                &self.socket,
+                                &Reply::Failed(shot, "a photo is already being taken".into()),
+                            );
+                        } else if let Some(lens) = &camera.lens {
+                            // Wait for an active sweep, or make a fresh one at
+                            // the last focus point, before the lens is used.
+                            if sweep.is_none() {
+                                sweep = Some(Sweep::coarse(af_roi.0, af_roi.1, lens));
+                                af_best = 0.0;
+                                af_cooldown = 0;
+                                af_low = 0;
+                            }
+                            pending_shot = Some((shot, size, fds));
+                        } else {
+                            self.shoot(shot, size, fds, &mut device, exposure, &rendering)
+                                .map_err(failed)?;
+                            // Back to the preview's exposure.
+                            device
+                                .expose(exposure.lines, exposure.gain)
+                                .map_err(failed)?;
+                            since_exposure = 0;
+                            exposure_stable = 0;
+                        }
                     }
                 }
             }
@@ -541,24 +570,42 @@ impl Session {
                 && let Some(best) =
                     step_sweep(active, bgra, pw, ph, &device, &mut focus).map_err(failed)?
             {
+                eprintln!(
+                    "braun: {}: focus {} (sharpness {:.2})",
+                    camera.id, focus, best
+                );
                 sweep = None;
                 af_best = best;
                 af_cooldown = REFOCUS_COOLDOWN;
                 af_low = 0;
+                if let Some((shot, size, fds)) = pending_shot.take() {
+                    self.shoot(shot, size, fds, &mut device, exposure, &rendering)
+                        .map_err(failed)?;
+                    // Back to the preview's exposure.
+                    device
+                        .expose(exposure.lines, exposure.gain)
+                        .map_err(failed)?;
+                    since_exposure = 0;
+                    exposure_stable = 0;
+                }
             }
-            if sweep.is_none() && camera.lens.is_some() && exposure_stable >= SETTLED_FRAMES {
+            if sweep.is_none()
+                && pending_shot.is_none()
+                && camera.lens.is_some()
+                && exposure_stable >= SETTLED_FRAMES
+            {
                 if af_cooldown > 0 {
                     af_cooldown -= 1;
                     af_low = 0;
                 } else {
-                    let now = isp::sharpness_slice(bgra, pw, ph, 0.5, 0.5);
+                    let now = isp::sharpness_slice(bgra, pw, ph, af_roi.0, af_roi.1);
                     if af_best > 0.0 && now < af_best * REFOCUS_RATIO {
                         af_low = af_low.saturating_add(1);
                         if af_low >= REFOCUS_FRAMES {
                             sweep = camera
                                 .lens
                                 .as_ref()
-                                .map(|lens| Sweep::coarse(0.5, 0.5, lens));
+                                .map(|lens| Sweep::coarse(af_roi.0, af_roi.1, lens));
                             af_low = 0;
                         }
                     } else {
