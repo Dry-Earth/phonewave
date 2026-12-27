@@ -462,10 +462,10 @@ impl Device {
                     let aux_h = camera.height / 4;
                     let setup = (|| -> io::Result<File> {
                         // The 980 CSID takes RDI1's VC/DT from module params.
-                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_vc", "0");
-                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_vc1", "0");
-                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_dt_id", "-1");
-                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi1_dt", "48");
+                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_vc", "0\n");
+                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_vc1", "0\n");
+                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_dt_id", "-1\n");
+                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi1_dt", "48\n");
                         graph.link(CSID, 2, AUX_RDI, 0, true)?;
                         v4l2::set_subdev_format(
                             &csid,
