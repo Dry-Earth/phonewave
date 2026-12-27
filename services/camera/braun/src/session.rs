@@ -46,6 +46,17 @@ const TRAVEL: u32 = 1023;
 const REFOCUS_RATIO: f32 = 0.65;
 const REFOCUS_FRAMES: u32 = 10;
 const REFOCUS_COOLDOWN: u32 = 30;
+/// Phase autofocus: measured phase shift (in full-resolution pixels) per lens
+/// DAC step on the main camera's DT 0x30 stream, about 7.2e-5 px/DAC.
+const PDAF_SLOPE: f32 = 7.2e-5;
+/// Stop correcting once the phase shift is this small (~17 DAC steps).
+const PDAF_DEADBAND: f32 = 0.0012;
+/// Largest lens move in one correction.
+const PDAF_MAX_STEP: i32 = 200;
+/// Frames to let the sensor pipeline settle after a lens move.
+const PDAF_SETTLE_FRAMES: u32 = 2;
+/// Corrections before settling for the current position.
+const PDAF_MAX_STEPS: u32 = 10;
 /// Preview slots: one being written, one with the client, one spare.
 const SLOTS: usize = 3;
 
@@ -299,10 +310,18 @@ impl Session {
             .map_err(failed)?;
         let mut rendering = Rendering::neutral(&camera.colour);
         let mut af_roi = (0.5f32, 0.5f32);
-        let mut sweep = camera
-            .lens
-            .as_ref()
-            .map(|lens| Sweep::coarse(af_roi.0, af_roi.1, lens));
+        let pda_enabled = device.has_pda();
+        if pda_enabled {
+            eprintln!("braun: {}: phase autofocus on RDI1", camera.id);
+        }
+        let mut sweep = if pda_enabled {
+            None
+        } else {
+            camera
+                .lens
+                .as_ref()
+                .map(|lens| Sweep::coarse(af_roi.0, af_roi.1, lens))
+        };
         let mut focus = camera.lens.as_ref().map_or(0, |lens| lens.start);
         device.focus(focus).map_err(failed)?;
         // EIS on the main camera: gyro-driven crop/shift for preview and video.
@@ -330,6 +349,9 @@ impl Session {
         let mut af_best = 0.0f32;
         let mut af_cooldown = 0u32;
         let mut af_low = 0u32;
+        let mut pda_done = !pda_enabled;
+        let mut pda_steps = 0u32;
+        let mut pda_wait = 0u32;
         // A photo that is waiting for the lens sweep to finish.
         let mut pending_shot: Option<(u32, Option<(u32, u32)>, Vec<OwnedFd>)> = None;
         loop {
@@ -434,6 +456,7 @@ impl Session {
                             af_best = 0.0;
                             af_cooldown = 0;
                             af_low = 0;
+                            pda_done = true;
                         }
                     }
                     Request::Release(slot) => {
@@ -471,6 +494,7 @@ impl Session {
                                 af_best = 0.0;
                                 af_cooldown = 0;
                                 af_low = 0;
+                                pda_done = true;
                             }
                             pending_shot = Some((shot, size, fds));
                         } else {
@@ -574,6 +598,43 @@ impl Session {
             }
             let lux = isp::lux_index(exposure.total(&camera));
             isp::balance(&stats, &mut rendering, &camera.colour, sensitivity, lux);
+            if !pda_done
+                && sweep.is_none()
+                && pending_shot.is_none()
+                && exposure_stable >= SETTLED_FRAMES
+                && let Some(lens) = &camera.lens
+            {
+                if pda_wait > 0 {
+                    pda_wait -= 1;
+                } else if let Some(measured) = device.pda() {
+                    let shift = measured.shift;
+                    let delta = (-shift / PDAF_SLOPE).round() as i32;
+                    let sharpness = isp::sharpness_slice(bgra, pw, ph, af_roi.0, af_roi.1);
+                    eprintln!(
+                        "braun: {}: pdaf shift {:+.4} px at focus {} (delta {}), sharpness {:.2}",
+                        camera.id, shift, focus, delta, sharpness
+                    );
+                    if shift.abs() <= PDAF_DEADBAND || pda_steps >= PDAF_MAX_STEPS {
+                        pda_done = true;
+                        af_best = sharpness;
+                        af_cooldown = REFOCUS_COOLDOWN;
+                        af_low = 0;
+                        eprintln!(
+                            "braun: {}: pdaf focus {} (shift {:+.4}, sharpness {:.2})",
+                            camera.id, focus, shift, af_best
+                        );
+                    } else {
+                        let move_by = delta.clamp(-PDAF_MAX_STEP, PDAF_MAX_STEP);
+                        let target = (focus as i64 + move_by as i64)
+                            .clamp(*lens.travel.start() as i64, *lens.travel.end() as i64)
+                            as u32;
+                        focus = target;
+                        device.focus(focus).map_err(failed)?;
+                        pda_steps += 1;
+                        pda_wait = PDAF_SETTLE_FRAMES;
+                    }
+                }
+            }
             if exposure_stable >= SETTLED_FRAMES
                 && let Some(active) = &mut sweep
                 && let Some(best) =
