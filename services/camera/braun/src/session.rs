@@ -47,10 +47,10 @@ const REFOCUS_RATIO: f32 = 0.65;
 const REFOCUS_FRAMES: u32 = 10;
 const REFOCUS_COOLDOWN: u32 = 30;
 /// Phase autofocus: measured phase shift (in full-resolution pixels) per lens
-/// DAC step on the main camera's DT 0x30 stream, about 7.2e-5 px/DAC.
-const PDAF_SLOPE: f32 = 7.2e-5;
-/// Stop correcting once the phase shift is this small (~17 DAC steps).
-const PDAF_DEADBAND: f32 = 0.0012;
+/// DAC step on the main camera's DT 0x30 stream, about 7.6e-5 px/DAC.
+const PDAF_SLOPE: f32 = 7.6e-5;
+/// Stop correcting once the phase shift is this small (~10 DAC steps).
+const PDAF_DEADBAND: f32 = 0.0008;
 /// Largest lens move in one correction.
 const PDAF_MAX_STEP: i32 = 200;
 /// Frames to let the sensor pipeline settle after a lens move.

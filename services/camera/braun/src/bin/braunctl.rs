@@ -14,9 +14,10 @@ const USAGE: &str = "usage:
   braunctl cameras            the cameras braun offers
   braunctl preview ID FILE    one preview frame, as a PPM
   braunctl shot ID FILE       a photo, as a JPEG
-  braunctl record ID FILE [SECONDS] [WIDTHxHEIGHT] [h264|hevc]
+  braunctl record ID FILE [SECONDS] [WIDTHxHEIGHT] [h264|hevc] [X Y]
                               a video, as an MP4 (5 s, h264, following the
-                              preview's orientation)
+                              preview's orientation); with X Y, tap focus
+                              there once recording has started
   braunctl focus ID X Y       tap focus at (X, Y) of the preview and settle
   braunctl torch on|off [LEVEL]  set the rear flash torch (LEVEL 1..255, default 96)";
 
@@ -36,9 +37,9 @@ fn main() -> ExitCode {
         ["cameras"] => cameras(),
         ["preview", id, file] => preview(id, file),
         ["shot", id, file] => shot(id, file),
-        ["record", id, file] => record(id, file, 5.0, None, VideoCodec::H264),
+        ["record", id, file] => record(id, file, 5.0, None, VideoCodec::H264, None),
         ["record", id, file, seconds] => {
-            record(id, file, parse_seconds(seconds)?, None, VideoCodec::H264)
+            record(id, file, parse_seconds(seconds)?, None, VideoCodec::H264, None)
         }
         ["record", id, file, seconds, size] => record(
             id,
@@ -46,6 +47,7 @@ fn main() -> ExitCode {
             parse_seconds(seconds)?,
             Some(parse_size(size)?),
             VideoCodec::H264,
+            None,
         ),
         ["record", id, file, seconds, size, codec] => record(
             id,
@@ -53,7 +55,24 @@ fn main() -> ExitCode {
             parse_seconds(seconds)?,
             Some(parse_size(size)?),
             parse_codec(codec)?,
+            None,
         ),
+        ["record", id, file, seconds, size, codec, x, y] => {
+            let x = x
+                .parse::<f32>()
+                .map_err(|_| format!("not a focus coordinate: {x}"))?;
+            let y = y
+                .parse::<f32>()
+                .map_err(|_| format!("not a focus coordinate: {y}"))?;
+            record(
+                id,
+                file,
+                parse_seconds(seconds)?,
+                Some(parse_size(size)?),
+                parse_codec(codec)?,
+                Some((x, y)),
+            )
+        }
         ["focus", id, x, y] => {
             let x = x
                 .parse::<f32>()
@@ -266,6 +285,7 @@ fn record(
     seconds: f32,
     size: Option<(u32, u32)>,
     codec: VideoCodec,
+    tap: Option<(f32, f32)>,
 ) -> Result<(), String> {
     let mut session = Session::connect().map_err(|error| format!("braun: {error}"))?;
     settled(&mut session, id)?;
@@ -287,9 +307,19 @@ fn record(
     drop(output);
     let mut recording = false;
     let mut stop_sent = false;
+    let mut tap_sent = tap.is_none();
+    let mut tap_at = started;
     let mut stop_at = started + Duration::from_secs_f32(seconds);
     let deadline = stop_at + Duration::from_secs(60);
     while Instant::now() < deadline {
+        if recording && !tap_sent && Instant::now() >= tap_at {
+            let (x, y) = tap.expect("a tap is pending");
+            session
+                .send(&Request::Focus(x, y), &[])
+                .map_err(|error| error.to_string())?;
+            tap_sent = true;
+            eprintln!("braunctl: tap focus at {x:.3},{y:.3}");
+        }
         match session.next(true).map_err(|error| error.to_string())? {
             Some(Reply::Recording {
                 width,
@@ -300,6 +330,7 @@ fn record(
                 recording = true;
                 // The requested time counts from when recording really starts.
                 stop_at = Instant::now() + Duration::from_secs_f32(seconds);
+                tap_at = Instant::now() + Duration::from_millis(1200);
                 eprintln!(
                     "braunctl: recording {width}x{height} at {fps} fps, {}",
                     codec.name()
