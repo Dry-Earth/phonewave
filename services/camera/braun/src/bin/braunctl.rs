@@ -17,6 +17,7 @@ const USAGE: &str = "usage:
   braunctl record ID FILE [SECONDS] [WIDTHxHEIGHT] [h264|hevc]
                               a video, as an MP4 (5 s, h264, following the
                               preview's orientation)
+  braunctl focus ID X Y       tap focus at (X, Y) of the preview and settle
   braunctl torch on|off [LEVEL]  set the rear flash torch (LEVEL 1..255, default 96)";
 
 /// Frames to stream before a preview or a photo, so exposure, white
@@ -53,6 +54,15 @@ fn main() -> ExitCode {
             Some(parse_size(size)?),
             parse_codec(codec)?,
         ),
+        ["focus", id, x, y] => {
+            let x = x
+                .parse::<f32>()
+                .map_err(|_| format!("not a focus coordinate: {x}"))?;
+            let y = y
+                .parse::<f32>()
+                .map_err(|_| format!("not a focus coordinate: {y}"))?;
+            focus(id, x, y)
+        }
         ["torch", "on"] => set_torch(torch::DEFAULT_LEVEL),
         ["torch", "off"] => set_torch(0),
         ["torch", "on", level] => match level.parse::<u8>() {
@@ -319,6 +329,45 @@ fn record(
         }
     }
     Err("the recording did not finish in time".into())
+}
+
+/// Opens camera `id`, sends a tap focus at (x, y) of the preview once frames
+/// flow, and streams until focus and exposure have settled.
+fn focus(id: &str, x: f32, y: f32) -> Result<(), String> {
+    let mut session = Session::connect().map_err(|error| format!("braun: {error}"))?;
+    session
+        .send(&Request::Open(id.to_string()), &[])
+        .map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    let mut frames = 0u32;
+    let mut sent = false;
+    loop {
+        match session.next(true).map_err(|error| error.to_string())? {
+            Some(Reply::Opened { .. }) => {}
+            Some(Reply::Frame { slot, .. }) => {
+                session
+                    .send(&Request::Release(slot), &[])
+                    .map_err(|error| error.to_string())?;
+                frames += 1;
+                if !sent && frames >= 3 {
+                    session
+                        .send(&Request::Focus(x, y), &[])
+                        .map_err(|error| error.to_string())?;
+                    sent = true;
+                    eprintln!("braunctl: focus at {x:.3},{y:.3}");
+                }
+                if frames >= SETTLE_FRAMES {
+                    eprintln!(
+                        "braunctl: {frames} frames in {:.2} s",
+                        started.elapsed().as_secs_f32()
+                    );
+                    return Ok(());
+                }
+            }
+            Some(Reply::Failed(_, error)) => return Err(error),
+            Some(_) | None => {}
+        }
+    }
 }
 
 fn preview(id: &str, file: &str) -> Result<(), String> {

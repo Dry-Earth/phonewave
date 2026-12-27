@@ -453,11 +453,20 @@ impl Session {
                     Request::Focus(x, y) => {
                         if let Some(lens) = &camera.lens {
                             af_roi = (x, y);
-                            sweep = Some(Sweep::coarse(x, y, lens));
+                            device.set_pda_roi(x, y);
                             af_best = 0.0;
                             af_cooldown = 0;
                             af_low = 0;
-                            pda_done = true;
+                            if pda_enabled {
+                                sweep = None;
+                                pda_done = false;
+                                pda_steps = 0;
+                                pda_wait = 0;
+                                pda_missing = 0;
+                            } else {
+                                sweep = Some(Sweep::coarse(x, y, lens));
+                                pda_done = true;
+                            }
                         }
                     }
                     Request::Release(slot) => {

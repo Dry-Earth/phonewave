@@ -33,10 +33,11 @@ const VFES: u32 = 4;
 /// Buffers queued to the video node.
 const BUFFERS: u32 = 4;
 
-/// Phase autofocus sampling: every other output row of the embedded stream
-/// and every 8th column of both frames.
-const PDA_ROW_STEP: usize = 2;
+/// Phase autofocus sampling: every 8th column of both frames inside a square
+/// window around the focus point whose half-side is a quarter of the raw
+/// frame's shorter side.
 const PDA_COL_STEP: usize = 8;
+const PDA_ROI_DIVISOR: usize = 4;
 
 /// One mmap'd capture buffer (plus its exported DMA-BUF fd when supported).
 struct Mapping {
@@ -292,6 +293,8 @@ pub struct Device {
     vblank: u32,
     /// Phase measurement from the latest pair of preview frames.
     pda: Option<PdaMeasurement>,
+    /// Focus point in upright preview coordinates, 0 to 1.
+    pda_roi: (f32, f32),
 }
 
 // The mappings are only touched from the thread that owns the device.
@@ -305,9 +308,26 @@ fn raw10(row: &[u8], x: usize) -> f32 {
     ((row[group + x % 4] as u32) << 2 | low as u32) as f32
 }
 
+/// Maps a point of the upright preview (0..1 across and down) to the sensor's
+/// raw frame coordinates, undoing the camera's rotation and mirror.
+fn raw_point(rotation: u32, mirror: bool, x: f32, y: f32) -> (f32, f32) {
+    let mut ox = x.clamp(0.0, 1.0);
+    let oy = y.clamp(0.0, 1.0);
+    if mirror {
+        ox = 1.0 - ox;
+    }
+    match rotation % 360 {
+        90 => (oy, 1.0 - ox),
+        180 => (1.0 - ox, 1.0 - oy),
+        270 => (1.0 - oy, ox),
+        _ => (ox, oy),
+    }
+}
+
 /// Compares the embedded DT 0x30 frame against a linear fit of the four-row
-/// average of the main frame. The residual is the phase signal; its
-/// correlation with the main image's horizontal gradient gives the shift.
+/// average of the main frame, in a square window around the focus point. The
+/// residual is the phase signal; its correlation with the main image's
+/// horizontal gradient gives the shift.
 fn measure_phase(
     main: &[u8],
     main_stride: usize,
@@ -315,6 +335,7 @@ fn measure_phase(
     aux_stride: usize,
     width: usize,
     main_height: usize,
+    roi: (f32, f32),
 ) -> Option<PdaMeasurement> {
     let aux_height = main_height / 4;
     if main_height % 4 != 0 || main.len() < main_stride * main_height
@@ -322,8 +343,23 @@ fn measure_phase(
     {
         return None;
     }
-    let cols = width / PDA_COL_STEP;
-    if cols < 3 {
+    let half = (width.min(main_height) / PDA_ROI_DIVISOR).max(PDA_COL_STEP * 4);
+    let cx = (roi.0 * width as f32).round() as isize;
+    let cy = (roi.1 * main_height as f32).round() as isize;
+    let x0 = (cx - half as isize).clamp(0, width as isize - 1) as usize;
+    let x1 = (cx + half as isize).clamp(1, width as isize) as usize;
+    let y0 = (cy - half as isize).clamp(0, main_height as isize - 1) as usize;
+    let y1 = (cy + half as isize).clamp(1, main_height as isize) as usize;
+    let cols_total = width / PDA_COL_STEP;
+    let i0 = x0 / PDA_COL_STEP;
+    let i1 = ((x1 + PDA_COL_STEP - 1) / PDA_COL_STEP).min(cols_total);
+    if i1 <= i0 + 2 {
+        return None;
+    }
+    let cols = i1 - i0;
+    let row0 = y0 / 4;
+    let row1 = ((y1 + 3) / 4).min(aux_height);
+    if row1 <= row0 + 1 {
         return None;
     }
     let mut emb = Vec::with_capacity(cols);
@@ -332,14 +368,14 @@ fn measure_phase(
     // First pass: fit emb = a * avg4(main) + b.
     let (mut n, mut se, mut sm, mut see, mut smm, mut sem) =
         (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for y in (0..aux_height).step_by(PDA_ROW_STEP) {
+    for y in row0..row1 {
         let ar = &aux[y * aux_stride..y * aux_stride + aux_stride];
         let base = 4 * y * main_stride;
         let r0 = &main[base..base + main_stride];
         let r1 = &main[base + main_stride..base + 2 * main_stride];
         let r2 = &main[base + 2 * main_stride..base + 3 * main_stride];
         let r3 = &main[base + 3 * main_stride..base + 4 * main_stride];
-        for i in 0..cols {
+        for i in i0..i1 {
             let x = i * PDA_COL_STEP;
             let e = raw10(ar, x) as f64;
             let m = ((raw10(r0, x) + raw10(r1, x) + raw10(r2, x) + raw10(r3, x)) as f64) * 0.25;
@@ -368,7 +404,7 @@ fn measure_phase(
 
     // Second pass: residual against the horizontal gradient.
     let (mut sd, mut sdd) = (0.0f64, 0.0f64);
-    for y in (0..aux_height).step_by(PDA_ROW_STEP) {
+    for y in row0..row1 {
         emb.clear();
         avg.clear();
         let ar = &aux[y * aux_stride..y * aux_stride + aux_stride];
@@ -377,7 +413,7 @@ fn measure_phase(
         let r1 = &main[base + main_stride..base + 2 * main_stride];
         let r2 = &main[base + 2 * main_stride..base + 3 * main_stride];
         let r3 = &main[base + 3 * main_stride..base + 4 * main_stride];
-        for i in 0..cols {
+        for i in i0..i1 {
             let x = i * PDA_COL_STEP;
             emb.push(raw10(ar, x));
             avg.push(
@@ -576,6 +612,7 @@ impl Device {
             aux,
             vblank,
             pda: None,
+            pda_roi: (0.5, 0.5),
         })
     }
 
@@ -598,6 +635,12 @@ impl Device {
             if let Ok(aux_index) = aux.dequeue_index(true) {
                 let main_data = self.main.slice(main_index);
                 let aux_data = aux.slice(aux_index);
+                let roi = raw_point(
+                    self.camera.rotation,
+                    self.camera.mirror,
+                    self.pda_roi.0,
+                    self.pda_roi.1,
+                );
                 pda = measure_phase(
                     main_data,
                     self.main.stride,
@@ -605,6 +648,7 @@ impl Device {
                     aux.stride,
                     self.main.width as usize,
                     self.main.height as usize,
+                    roi,
                 );
             }
         }
@@ -630,6 +674,11 @@ impl Device {
     /// Phase measurement from the latest `latest_frame`.
     pub fn pda(&self) -> Option<PdaMeasurement> {
         self.pda
+    }
+
+    /// Sets the focus point in upright preview coordinates, 0 to 1.
+    pub fn set_pda_roi(&mut self, x: f32, y: f32) {
+        self.pda_roi = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
     }
 
     /// Bytes per row of a frame.
