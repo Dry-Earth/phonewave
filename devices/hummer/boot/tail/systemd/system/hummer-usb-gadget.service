@@ -1,0 +1,12 @@
+[Unit]
+Description=Hummer USB gadget (RNDIS network + ACM serial)
+After=local-fs.target systemd-networkd.service
+Before=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/modules/%v/libexec/hummer-usb-gadget
+
+[Install]
+WantedBy=multi-user.target
