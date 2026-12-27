@@ -40,9 +40,12 @@ echo 5162001 > "$g/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_i
 
 # Composite with IADs: Windows reads the RNDIS/ACM associations under this
 # device class (the initramfs leaves the gadget at class 0x00 normal boot).
+# A distinct bcdDevice from the initramfs gadget (0x0200) makes Windows create
+# a fresh device instance instead of keeping the cached ECM descriptor.
 echo 0xef > "$g/bDeviceClass"
 echo 0x02 > "$g/bDeviceSubClass"
 echo 0x01 > "$g/bDeviceProtocol"
+echo 0x0202 > "$g/bcdDevice"
 
 # Order matters: RNDIS must be linked before ACM so it takes interface 0.
 ln -s "$g/functions/rndis.usb0" "$g/configs/c.1/rndis.usb0"
