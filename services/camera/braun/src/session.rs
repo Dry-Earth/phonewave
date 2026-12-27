@@ -488,16 +488,28 @@ impl Session {
                                 &Reply::Failed(shot, "a photo is already being taken".into()),
                             );
                         } else if let Some(lens) = &camera.lens {
-                            // Wait for an active sweep, or make a fresh one at
-                            // the last focus point, before the lens is used.
-                            if sweep.is_none() {
-                                sweep = Some(Sweep::coarse(af_roi.0, af_roi.1, lens));
-                                af_best = 0.0;
-                                af_cooldown = 0;
-                                af_low = 0;
-                                pda_done = true;
+                            if pda_enabled && pda_done && sweep.is_none() {
+                                // The phase loop already focused the lens;
+                                // take the photo at that position.
+                                self.shoot(shot, size, fds, &mut device, exposure, &rendering)
+                                    .map_err(failed)?;
+                                device
+                                    .expose(exposure.lines, exposure.gain)
+                                    .map_err(failed)?;
+                                since_exposure = 0;
+                                exposure_stable = 0;
+                            } else {
+                                // Wait for an active sweep, or make a fresh one
+                                // at the last focus point, before the lens is used.
+                                if sweep.is_none() {
+                                    sweep = Some(Sweep::coarse(af_roi.0, af_roi.1, lens));
+                                    af_best = 0.0;
+                                    af_cooldown = 0;
+                                    af_low = 0;
+                                    pda_done = true;
+                                }
+                                pending_shot = Some((shot, size, fds));
                             }
-                            pending_shot = Some((shot, size, fds));
                         } else {
                             self.shoot(shot, size, fds, &mut device, exposure, &rendering)
                                 .map_err(failed)?;
@@ -687,10 +699,17 @@ impl Session {
                     if af_best > 0.0 && now < af_best * REFOCUS_RATIO {
                         af_low = af_low.saturating_add(1);
                         if af_low >= REFOCUS_FRAMES {
-                            sweep = camera
-                                .lens
-                                .as_ref()
-                                .map(|lens| Sweep::coarse(af_roi.0, af_roi.1, lens));
+                            if pda_enabled {
+                                pda_done = false;
+                                pda_steps = 0;
+                                pda_wait = 0;
+                                pda_missing = 0;
+                            } else {
+                                sweep = camera
+                                    .lens
+                                    .as_ref()
+                                    .map(|lens| Sweep::coarse(af_roi.0, af_roi.1, lens));
+                            }
                             af_low = 0;
                         }
                     } else {
