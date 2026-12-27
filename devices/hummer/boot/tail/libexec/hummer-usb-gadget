@@ -1,0 +1,59 @@
+#!/bin/sh
+# Reconfigure the early-boot USB gadget (ACM + ECM at 10.77.71.2) into
+# RNDIS first, then ACM. Windows' usbrndis6 driver only starts when the
+# RNDIS IAD is the first function (otherwise it binds usbrndis6 but fails
+# with Code 10), and Windows needs the MS OS descriptor compatible ID
+# "RNDIS" / "5162001" because it has no inbox CDC-ECM driver. The ACM
+# function keeps the ttyGS0 serial root shell (COM port) working.
+set -eu
+
+g=/sys/kernel/config/usb_gadget/phone
+[ -d "$g" ] || exit 0
+mark() { echo "hummer-usb-gadget: $*" > /dev/kmsg 2>/dev/null || true; }
+
+if [ -e "$g/UDC" ] && [ -n "$(cat "$g/UDC" 2>/dev/null || true)" ]; then
+    echo "" > "$g/UDC"
+    sleep 1
+fi
+
+mac=$(echo -n hummer | md5sum | sed 's/^\(..\)\(..\)\(..\)\(..\).*/02:\1:\2:\3:\4/')
+
+# The initramfs gadget has ECM as the network function; remove it so the
+# RNDIS function gets the deterministic usb0 name and the networkd config
+# (10-phone-usb.network: 10.77.71.2/30 + DHCP server for 10.77.71.1).
+rm -f "$g/configs/c.1/ecm.usb0"
+rmdir "$g/functions/ecm.usb0" 2>/dev/null || true
+rm -f "$g/configs/c.1/acm.usb0" "$g/configs/c.1/rndis.usb0"
+
+mkdir -p "$g/functions/rndis.usb0" "$g/functions/acm.usb0"
+echo "$mac:03" > "$g/functions/rndis.usb0/host_addr"
+echo "$mac:04" > "$g/functions/rndis.usb0/dev_addr"
+
+# Microsoft OS descriptors: this is what makes Windows load usbrndis6.
+mkdir -p "$g/os_desc" "$g/functions/rndis.usb0/os_desc/interface.rndis"
+echo 1 > "$g/os_desc/use"
+echo 0xcd > "$g/os_desc/b_vendor_code"
+echo MSFT100 > "$g/os_desc/qw_sign"
+echo RNDIS > "$g/functions/rndis.usb0/os_desc/interface.rndis/compatible_id"
+echo 5162001 > "$g/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id"
+[ -e "$g/os_desc/c.1" ] || ln -s "$g/configs/c.1" "$g/os_desc/c.1"
+
+# Composite with IADs: Windows reads the RNDIS/ACM associations under this
+# device class (the initramfs leaves the gadget at class 0x00 normal boot).
+echo 0xef > "$g/bDeviceClass"
+echo 0x02 > "$g/bDeviceSubClass"
+echo 0x01 > "$g/bDeviceProtocol"
+
+# Order matters: RNDIS must be linked before ACM so it takes interface 0.
+ln -s "$g/functions/rndis.usb0" "$g/configs/c.1/rndis.usb0"
+ln -s "$g/functions/acm.usb0" "$g/configs/c.1/acm.usb0"
+echo "ACM serial + RNDIS network" > "$g/configs/c.1/strings/0x409/configuration"
+echo 100 > "$g/configs/c.1/MaxPower" 2>/dev/null || true
+
+udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+if [ -n "$udc" ]; then
+    echo "$udc" > "$g/UDC"
+    mark "bound $udc (RNDIS + ACM)"
+else
+    mark "no UDC found"
+fi
