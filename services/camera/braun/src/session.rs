@@ -352,6 +352,7 @@ impl Session {
         let mut pda_done = !pda_enabled;
         let mut pda_steps = 0u32;
         let mut pda_wait = 0u32;
+        let mut pda_missing = 0u32;
         // A photo that is waiting for the lens sweep to finish.
         let mut pending_shot: Option<(u32, Option<(u32, u32)>, Vec<OwnedFd>)> = None;
         loop {
@@ -607,6 +608,7 @@ impl Session {
                 if pda_wait > 0 {
                     pda_wait -= 1;
                 } else if let Some(measured) = device.pda() {
+                    pda_missing = 0;
                     let shift = measured.shift;
                     let delta = (-shift / PDAF_SLOPE).round() as i32;
                     let sharpness = isp::sharpness_slice(bgra, pw, ph, af_roi.0, af_roi.1);
@@ -632,6 +634,19 @@ impl Session {
                         device.focus(focus).map_err(failed)?;
                         pda_steps += 1;
                         pda_wait = PDAF_SETTLE_FRAMES;
+                    }
+                } else {
+                    pda_missing += 1;
+                    if pda_missing >= 30 {
+                        pda_done = true;
+                        sweep = camera
+                            .lens
+                            .as_ref()
+                            .map(|lens| Sweep::coarse(af_roi.0, af_roi.1, lens));
+                        eprintln!(
+                            "braun: {}: no phase measurement; falling back to contrast autofocus",
+                            camera.id
+                        );
                     }
                 }
             }

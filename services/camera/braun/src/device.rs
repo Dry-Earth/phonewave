@@ -351,12 +351,20 @@ fn measure_phase(
             sem += e * m;
         }
     }
-    let denom = n * smm - sm * sm;
-    if denom.abs() < f64::EPSILON {
+    let se2 = n * see - se * se;
+    let sm2 = n * smm - sm * sm;
+    if se2 <= 0.0 || sm2 <= 0.0 {
         return None;
     }
-    let a = (n * sem - se * sm) / denom;
+    let a = (n * sem - se * sm) / sm2;
     let b = (se - a * sm) / n;
+    // A genuine DT 0x30 frame is ~0.51 times the four-row average of the
+    // main frame with >0.99 correlation. Anything else (e.g. RDI1 falling
+    // back to the main DT 0x2b stream) is not the phase image.
+    let corr = (n * sem - se * sm) / (se2 * sm2).sqrt();
+    if corr < 0.9 || !(0.25..=0.8).contains(&a) {
+        return None;
+    }
 
     // Second pass: residual against the horizontal gradient.
     let (mut sd, mut sdd) = (0.0f64, 0.0f64);
@@ -461,11 +469,6 @@ impl Device {
                     let aux_w = camera.width;
                     let aux_h = camera.height / 4;
                     let setup = (|| -> io::Result<File> {
-                        // The 980 CSID takes RDI1's VC/DT from module params.
-                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_vc", "0\n");
-                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_vc1", "0\n");
-                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi_dt_id", "-1\n");
-                        let _ = std::fs::write("/sys/module/qcom_camss/parameters/rdi1_dt", "48\n");
                         graph.link(CSID, 2, AUX_RDI, 0, true)?;
                         v4l2::set_subdev_format(
                             &csid,
