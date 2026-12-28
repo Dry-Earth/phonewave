@@ -327,10 +327,16 @@ fn raw_point(rotation: u32, mirror: bool, x: f32, y: f32) -> (f32, f32) {
     }
 }
 
-/// Compares the embedded DT 0x30 frame against a linear fit of the four-row
-/// average of the main frame, in a square window around the focus point. The
-/// residual is the phase signal; its correlation with the main image's
-/// horizontal gradient gives the shift.
+/// Compares the embedded DT 0x30 frame against a block-averaged copy of the
+/// main frame, in a square window around the focus point. The residual is
+/// the phase signal; its correlation with the block image's horizontal
+/// gradient gives the shift.
+///
+/// The sensor's phase stream geometry depends on the readout mode:
+/// - binned 4096x3072: aux is 4096x768 (same width, four rows averaged);
+/// - full-resolution 50MP 8192x6144: aux is 4096x3072 (2x2 averaged, at
+///   full gain rather than the half gain of the binned mode).
+/// The scale factors `sx`/`sy` map aux pixels back to main pixels.
 fn measure_phase(
     main: &[u8],
     main_stride: usize,
@@ -340,48 +346,57 @@ fn measure_phase(
     main_height: usize,
     roi: (f32, f32),
 ) -> Option<PdaMeasurement> {
-    let aux_height = main_height / 4;
-    if main_height % 4 != 0 || main.len() < main_stride * main_height
-        || aux.len() < aux_stride * aux_height
+    let aux_width = aux_stride * 4 / 5;
+    let aux_height = aux.len() / aux_stride.max(1);
+    if aux_width == 0 || aux_height == 0 || main_height % aux_height != 0
+        || width % aux_width != 0
+        || main.len() < main_stride * main_height
     {
         return None;
     }
-    let half = (width.min(main_height) / PDA_ROI_DIVISOR).max(PDA_COL_STEP * 4);
-    let cx = (roi.0 * width as f32).round() as isize;
-    let cy = (roi.1 * main_height as f32).round() as isize;
-    let x0 = (cx - half as isize).clamp(0, width as isize - 1) as usize;
-    let x1 = (cx + half as isize).clamp(1, width as isize) as usize;
-    let y0 = (cy - half as isize).clamp(0, main_height as isize - 1) as usize;
-    let y1 = (cy + half as isize).clamp(1, main_height as isize) as usize;
-    let cols_total = width / PDA_COL_STEP;
+    let (sx, sy) = (width / aux_width, main_height / aux_height);
+    if sx == 0 || sy == 0 {
+        return None;
+    }
+    let half_main = (width.min(main_height) / PDA_ROI_DIVISOR).max(PDA_COL_STEP * 4 * sx);
+    let half_x = (half_main / sx).max(PDA_COL_STEP * 4);
+    let half_y = (half_main / sy).max(1);
+    let cx = (roi.0 * aux_width as f32).round() as isize;
+    let cy = (roi.1 * aux_height as f32).round() as isize;
+    let x0 = (cx - half_x as isize).clamp(0, aux_width as isize - 1) as usize;
+    let x1 = (cx + half_x as isize).clamp(1, aux_width as isize) as usize;
+    let y0 = (cy - half_y as isize).clamp(0, aux_height as isize - 1) as usize;
+    let y1 = (cy + half_y as isize).clamp(1, aux_height as isize) as usize;
+    let cols_total = aux_width / PDA_COL_STEP;
     let i0 = x0 / PDA_COL_STEP;
     let i1 = ((x1 + PDA_COL_STEP - 1) / PDA_COL_STEP).min(cols_total);
     if i1 <= i0 + 2 {
         return None;
     }
     let cols = i1 - i0;
-    let row0 = y0 / 4;
-    let row1 = ((y1 + 3) / 4).min(aux_height);
-    if row1 <= row0 + 1 {
+    if y1 <= y0 + 1 {
         return None;
     }
     let mut emb = Vec::with_capacity(cols);
     let mut avg = Vec::with_capacity(cols);
 
-    // First pass: fit emb = a * avg4(main) + b.
+    // First pass: fit emb = a * block_average(main) + b.
     let (mut n, mut se, mut sm, mut see, mut smm, mut sem) =
         (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for y in row0..row1 {
+    for y in y0..y1 {
         let ar = &aux[y * aux_stride..y * aux_stride + aux_stride];
-        let base = 4 * y * main_stride;
-        let r0 = &main[base..base + main_stride];
-        let r1 = &main[base + main_stride..base + 2 * main_stride];
-        let r2 = &main[base + 2 * main_stride..base + 3 * main_stride];
-        let r3 = &main[base + 3 * main_stride..base + 4 * main_stride];
         for i in i0..i1 {
-            let x = i * PDA_COL_STEP;
-            let e = raw10(ar, x) as f64;
-            let m = ((raw10(r0, x) + raw10(r1, x) + raw10(r2, x) + raw10(r3, x)) as f64) * 0.25;
+            let ax = i * PDA_COL_STEP;
+            let e = raw10(ar, ax) as f64;
+            let mx = ax * sx;
+            let mut sum = 0u32;
+            for dy in 0..sy {
+                let row = &main[(y * sy + dy) * main_stride..];
+                for dx in 0..sx {
+                    sum += raw10(row, mx + dx) as u32;
+                }
+            }
+            let m = sum as f64 / (sx * sy) as f64;
             n += 1.0;
             se += e;
             sm += m;
@@ -397,17 +412,18 @@ fn measure_phase(
     }
     let a = (n * sem - se * sm) / sm2;
     let b = (se - a * sm) / n;
-    // A genuine DT 0x30 frame is ~0.51 times the four-row average of the
-    // main frame with >0.99 correlation. Anything else (e.g. RDI1 falling
-    // back to the main DT 0x2b stream) is not the phase image.
+    // A genuine DT 0x30 frame is a high-correlation copy of the main frame's
+    // spatial block average (about 0.5 gain in binned modes, about 1.0 in the
+    // full-resolution remosaic mode). Anything else (e.g. RDI1 falling back to
+    // the main DT 0x2b stream) is not the phase image.
     let corr = (n * sem - se * sm) / (se2 * sm2).sqrt();
-    if corr < 0.9 || !(0.25..=0.8).contains(&a) {
+    if corr < 0.9 || !(0.25..=1.5).contains(&a) {
         static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if std::env::var_os("BRAUN_DEBUG_PDA").is_some()
             && !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             eprintln!(
-                "braun: pda debug: corr {corr:.3} a {a:.3} n {n:.0} se {:.1} sm {:.1}",
+                "braun: pda debug: corr {corr:.3} a {a:.3} n {n:.0} se {:.1} sm {:.1} aux {aux_width}x{aux_height}",
                 se / n,
                 sm / n
             );
@@ -415,23 +431,26 @@ fn measure_phase(
         return None;
     }
 
-    // Second pass: residual against the horizontal gradient.
+    // Second pass: residual against the horizontal gradient of the block
+    // image. The gradient and residual live on the aux pixel grid; multiply
+    // the measured shift by `sx` to express it in main-frame pixels.
     let (mut sd, mut sdd) = (0.0f64, 0.0f64);
-    for y in row0..row1 {
+    for y in y0..y1 {
         emb.clear();
         avg.clear();
         let ar = &aux[y * aux_stride..y * aux_stride + aux_stride];
-        let base = 4 * y * main_stride;
-        let r0 = &main[base..base + main_stride];
-        let r1 = &main[base + main_stride..base + 2 * main_stride];
-        let r2 = &main[base + 2 * main_stride..base + 3 * main_stride];
-        let r3 = &main[base + 3 * main_stride..base + 4 * main_stride];
         for i in i0..i1 {
-            let x = i * PDA_COL_STEP;
-            emb.push(raw10(ar, x));
-            avg.push(
-                (raw10(r0, x) + raw10(r1, x) + raw10(r2, x) + raw10(r3, x)) * 0.25,
-            );
+            let ax = i * PDA_COL_STEP;
+            emb.push(raw10(ar, ax));
+            let mx = ax * sx;
+            let mut sum = 0u32;
+            for dy in 0..sy {
+                let row = &main[(y * sy + dy) * main_stride..];
+                for dx in 0..sx {
+                    sum += raw10(row, mx + dx) as u32;
+                }
+            }
+            avg.push(sum as f32 / (sx * sy) as f32);
         }
         for i in 1..cols - 1 {
             let residual = emb[i] as f64 - (a * avg[i] as f64 + b);
@@ -443,7 +462,7 @@ fn measure_phase(
     if sdd < 1.0e-3 {
         return None;
     }
-    let shift = (sd / sdd / PDA_COL_STEP as f64) as f32;
+    let shift = (sd / sdd / PDA_COL_STEP as f64 * sx as f64) as f32;
     shift.is_finite().then_some(PdaMeasurement { shift })
 }
 
@@ -523,7 +542,16 @@ impl Device {
                         let (w, h) = text.split_once('x')?;
                         Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
                     });
-                    let (aux_w, aux_h) = override_size.unwrap_or((camera.width, camera.height / 4));
+                    // Binned 4096x3072 sensors emit a 4096x768 phase stream
+                    // (same width, quarter height); the 50MP/8K full-resolution
+                    // remosaic modes emit a half-width, half-height stream
+                    // (8192x6144 -> 4096x3072) at full gain.
+                    let default_aux = if camera.width > 4096 || camera.height > 3072 {
+                        (camera.width / 2, camera.height / 2)
+                    } else {
+                        (camera.width, camera.height / 4)
+                    };
+                    let (aux_w, aux_h) = override_size.unwrap_or(default_aux);
                     let setup = (|| -> io::Result<File> {
                         graph.link(CSID, 2, AUX_RDI, 0, true)?;
                         v4l2::set_subdev_format(
