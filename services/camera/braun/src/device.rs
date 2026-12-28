@@ -402,6 +402,16 @@ fn measure_phase(
     // back to the main DT 0x2b stream) is not the phase image.
     let corr = (n * sem - se * sm) / (se2 * sm2).sqrt();
     if corr < 0.9 || !(0.25..=0.8).contains(&a) {
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if std::env::var_os("BRAUN_DEBUG_PDA").is_some()
+            && !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            eprintln!(
+                "braun: pda debug: corr {corr:.3} a {a:.3} n {n:.0} se {:.1} sm {:.1}",
+                se / n,
+                sm / n
+            );
+        }
         return None;
     }
 
