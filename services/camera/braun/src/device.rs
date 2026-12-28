@@ -519,8 +519,11 @@ impl Device {
                     && camera.height >= 3072
                     && camera.height % 4 == 0;
                 if dual {
-                    let aux_w = camera.width;
-                    let aux_h = camera.height / 4;
+                    let override_size = std::env::var("BRAUN_AUX_SIZE").ok().and_then(|text| {
+                        let (w, h) = text.split_once('x')?;
+                        Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+                    });
+                    let (aux_w, aux_h) = override_size.unwrap_or((camera.width, camera.height / 4));
                     let setup = (|| -> io::Result<File> {
                         graph.link(CSID, 2, AUX_RDI, 0, true)?;
                         v4l2::set_subdev_format(
@@ -652,6 +655,14 @@ impl Device {
             if let Ok(aux_index) = aux.dequeue_index(true) {
                 let main_data = self.main.slice(main_index);
                 let aux_data = aux.slice(aux_index);
+                if std::env::var_os("BRAUN_DUMP_AUX").is_some() {
+                    static DUMPED: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::fs::write("/tmp/braun-main.raw", main_data);
+                        let _ = std::fs::write("/tmp/braun-aux.raw", aux_data);
+                    }
+                }
                 let roi = raw_point(
                     self.camera.rotation,
                     self.camera.mirror,
