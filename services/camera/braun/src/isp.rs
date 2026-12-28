@@ -873,6 +873,14 @@ pub fn finish_strengths(
         denoise = (denoise + 0.08).min(0.96);
         sharpen = (sharpen - 0.06).max(0.08);
     }
+    // Full-resolution 50MP frames carry more per-pixel noise than the
+    // 16-frame binned burst, even after the long-exposure and dark-light
+    // second frame above: lean a little harder on the edge-preserving
+    // denoise and ease off sharpening to avoid amplifying grain.
+    if camera.width >= 7000 || camera.height >= 5000 {
+        denoise = (denoise + 0.10).min(0.97);
+        sharpen = (sharpen * 0.88).max(0.08);
+    }
     if !camera.colour.finish.is_empty() {
         let chosen = camera
             .colour

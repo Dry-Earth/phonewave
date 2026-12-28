@@ -703,13 +703,20 @@ impl Session {
                 } else if let Some(measured) = device.pda() {
                     pda_missing = 0;
                     let shift = measured.shift;
-                    let delta = (-shift / PDAF_SLOPE).round() as i32;
+                    // The phase shift is measured in pixels of the active
+                    // sensor readout: 8192-wide 50MP modes have twice the
+                    // pixels (and twice the shift in pixels) of the binned
+                    // 4096-wide mode the slope was calibrated on.
+                    let pixel_scale = (camera.width as f32 / 4096.0).max(1.0);
+                    let slope = PDAF_SLOPE * pixel_scale;
+                    let deadband = PDAF_DEADBAND * pixel_scale;
+                    let delta = (-shift / slope).round() as i32;
                     let sharpness = isp::sharpness_slice(bgra, pw, ph, af_roi.0, af_roi.1);
                     eprintln!(
                         "braun: {}: pdaf shift {:+.4} px at focus {} (delta {}), sharpness {:.2}",
                         camera.id, shift, focus, delta, sharpness
                     );
-                    if shift.abs() <= PDAF_DEADBAND || pda_steps >= PDAF_MAX_STEPS {
+                    if shift.abs() <= deadband || pda_steps >= PDAF_MAX_STEPS {
                         pda_done = true;
                         af_best = sharpness;
                         af_cooldown = REFOCUS_COOLDOWN;
@@ -928,11 +935,19 @@ fn burst(device: &mut Device, exposure: Exposure) -> std::io::Result<Vec<Group>>
     // binned preview; one clean frame keeps the burst memory and the CPU
     // development time bounded instead of holding 16 full-size raws.
     let high_res = camera.width >= 7000 || camera.height >= 5000;
-    let bracket: &[(f32, usize)] = if high_res { &[(1.0, 1)] } else { &BRACKET };
+    // In dim light a single 50MP frame is noticeably noisier than the stock
+    // camera; take two full-resolution frames there and let the existing
+    // alignment/merge average their noise. Bright light keeps one frame.
+    let dark = exposure.gain * exposure.digital >= 4.0;
+    let high_bracket: [(f32, usize); 1] = if dark { [(1.0, 2)] } else { [(1.0, 1)] };
+    let bracket: &[(f32, usize)] = if high_res { &high_bracket } else { &BRACKET };
     let mut groups = Vec::new();
     for &(factor, count) in bracket {
         let total = exposure.on_sensor(&camera) * factor;
-        let group_exposure = if factor > 1.0 {
+        // High-resolution single frames may use the full still exposure
+        // budget (up to 150 ms) instead of the 33 ms preview cap: a longer
+        // exposure with less analogue gain is what keeps shadows clean.
+        let group_exposure = if factor > 1.0 || high_res {
             Exposure::of_with_max(total, &camera, camera.max_lines_still)
         } else {
             Exposure::of(total, &camera)

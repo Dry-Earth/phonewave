@@ -499,11 +499,15 @@ impl Device {
                 format(&rdi, 1)?;
 
                 // Main camera: also capture the sensor's DT 0x30 PDAF stream
-                // (4096x768, VC0) on RDI1 while RDI0 carries the main frame.
+                // (a quarter-height frame, VC0) on RDI1 while RDI0 carries the
+                // main frame. This works for the binned 4096x3072 mode
+                // (4096x768) and the 50MP 8192x6144 remosaic mode (8192x1536),
+                // so phase autofocus stays fast even at maximum resolution.
                 let mut aux_video = None;
                 let dual = matches!(camera.role, Some(Role::Main))
-                    && camera.width == 4096
-                    && camera.height == 3072;
+                    && camera.width >= 4096
+                    && camera.height >= 3072
+                    && camera.height % 4 == 0;
                 if dual {
                     let aux_w = camera.width;
                     let aux_h = camera.height / 4;

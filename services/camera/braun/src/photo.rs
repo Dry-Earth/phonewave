@@ -287,13 +287,18 @@ pub fn develop(
     let (width, height) = (camera.width as usize, camera.height as usize);
     let (cells_x, cells_y) = (width / 2, height / 2);
     let levels = 5;
+    // A single-frame high-resolution photo needs no alignment pyramid:
+    // there is nothing to align it against.
+    let single = groups.len() == 1 && groups[0].frames.len() == 1;
     // The reference: the first frame of the middle group, taken in the
     // middle of the burst.
     let middle = &groups[groups.len() / 2];
-    let reference = pyramid(
-        guide(&green(&middle.frames[0], stride, camera).0, middle.exposure),
-        levels,
-    );
+    let reference = (!single).then(|| {
+        pyramid(
+            guide(&green(&middle.frames[0], stride, camera).0, middle.exposure),
+            levels,
+        )
+    });
 
     // Radiance on the mosaic, and the weight of each cell.
     let mut numerator = Plane::new(width, height);
@@ -308,10 +313,13 @@ pub fn develop(
         let mut clipped = vec![false; cells_x * cells_y];
         for frame in &group.frames {
             let (frame_green, clip) = green(frame, stride, camera);
-            let (dx, dy) = align(
-                &reference,
-                &pyramid(guide(&frame_green, group.exposure), levels),
-            );
+            let (dx, dy) = match &reference {
+                Some(reference) => align(
+                    reference,
+                    &pyramid(guide(&frame_green, group.exposure), levels),
+                ),
+                None => (0, 0),
+            };
             for y in 0..height {
                 let sy = fold(y as isize + 2 * dy as isize, height);
                 let row = &frame[sy * stride..][..stride];
