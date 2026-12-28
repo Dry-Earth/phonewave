@@ -694,7 +694,6 @@ impl Session {
             isp::balance(&stats, &mut rendering, &camera.colour, sensitivity, lux);
             if !pda_done
                 && sweep.is_none()
-                && pending_shot.is_none()
                 && exposure_stable >= SETTLED_FRAMES
                 && let Some(lens) = &camera.lens
             {
@@ -725,6 +724,19 @@ impl Session {
                             "braun: {}: pdaf focus {} (shift {:+.4}, sharpness {:.2})",
                             camera.id, focus, shift, af_best
                         );
+                        // A photo waiting for the PDAF lock can now go; the
+                        // old contrast path only resolved pending shots when
+                        // the sweep finished, so a PDAF lock with a waiting
+                        // shot would otherwise sit forever.
+                        if let Some((shot, size, fds)) = pending_shot.take() {
+                            self.shoot(shot, size, fds, &mut device, exposure, &rendering)
+                                .map_err(failed)?;
+                            device
+                                .expose(exposure.lines, exposure.gain)
+                                .map_err(failed)?;
+                            since_exposure = 0;
+                            exposure_stable = 0;
+                        }
                     } else {
                         let move_by = delta.clamp(-PDAF_MAX_STEP, PDAF_MAX_STEP);
                         let target = (focus as i64 + move_by as i64)
