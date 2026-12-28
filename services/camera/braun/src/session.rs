@@ -146,6 +146,15 @@ fn find(id: &str) -> Option<Arc<Camera>> {
     have(&cameras(false)).or_else(|| have(&cameras(true)))
 }
 
+/// The default sensor mode of a camera: the largest the driver offers that
+/// braun knows how to develop. The IMX906 (hummer main) opens in its full
+/// 50MP 8192x6144 remosaic mode so the viewfinder and every photo are at
+/// maximum resolution; the other cameras are already probed in their largest
+/// mode (IMX355 3280x2464, OV02B10 1600x1200, IMX471 1928x1088).
+fn default_size(camera: &Camera) -> Option<(u32, u32)> {
+    (camera.model == "imx906").then_some((8192, 6144))
+}
+
 /// Serves the client at the other end of `socket` until it leaves.
 pub fn start(socket: OwnedFd) -> std::io::Result<()> {
     let session = Session {
@@ -292,6 +301,7 @@ impl Session {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let base = find(id).ok_or_else(|| format!("no camera {id}"))?;
+        let size = size.or_else(|| default_size(&base));
         let camera = match size {
             Some((width, height)) if base.width != width || base.height != height => {
                 Arc::new(base.at_size(width, height).map_err(|error| format!("{}: {error}", base.name))?)
@@ -389,7 +399,8 @@ impl Session {
                 };
                 match request {
                     Request::Open(next) => {
-                        if next != id || size.is_some() {
+                        let desired = find(&next).and_then(|camera| default_size(&camera));
+                        if next != id || size != desired {
                             return Ok(Stop::Open(next, None));
                         }
                     }

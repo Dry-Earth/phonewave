@@ -178,6 +178,7 @@ pub const SHADING_NODES: usize = SHADING_COLUMNS * SHADING_ROWS;
 
 /// The gains, red, green and blue, that undo the lens's fall-off under a
 /// light of `ct` kelvin: row by row, corner to corner over the sensor.
+#[derive(Clone)]
 pub struct Shading {
     pub ct: f32,
     pub gains: [[f32; SHADING_NODES]; 3],
