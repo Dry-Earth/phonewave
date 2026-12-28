@@ -417,7 +417,7 @@ fn measure_phase(
     // full-resolution remosaic mode). Anything else (e.g. RDI1 falling back to
     // the main DT 0x2b stream) is not the phase image.
     let corr = (n * sem - se * sm) / (se2 * sm2).sqrt();
-    if corr < 0.9 || !(0.25..=1.5).contains(&a) {
+    if corr < 0.80 || !(0.25..=1.5).contains(&a) {
         static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if std::env::var_os("BRAUN_DEBUG_PDA").is_some()
             && !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
