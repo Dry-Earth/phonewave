@@ -432,7 +432,13 @@ impl Session {
                             // 1920x1080, or portrait 1080x1920 when the
                             // preview stands upright.
                             let (width, height) = if width == 0 && height == 0 {
-                                if input_h > input_w {
+                                if camera.width == 7680 && camera.height == 4320 {
+                                    if input_h > input_w {
+                                        (4320, 7680)
+                                    } else {
+                                        (7680, 4320)
+                                    }
+                                } else if input_h > input_w {
                                     (video::DEFAULT_HEIGHT, video::DEFAULT_WIDTH)
                                 } else {
                                     (video::DEFAULT_WIDTH, video::DEFAULT_HEIGHT)
