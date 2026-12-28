@@ -211,8 +211,11 @@ impl Capture {
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: one pollfd for the video node.
-        let ready = unsafe { libc::poll(&mut poll, 1, 1000) };
+        // SAFETY: one pollfd for the video node. Full-resolution 50MP/8K
+        // modes can take a moment to deliver their first frame after the
+        // sensor has been idle, so allow up to four seconds before treating
+        // the stream as dead.
+        let ready = unsafe { libc::poll(&mut poll, 1, 4000) };
         if ready == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
