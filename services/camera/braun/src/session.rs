@@ -256,26 +256,16 @@ impl Session {
                 },
             };
             match request {
-                Request::Open(id) => match self.stream(&id, None) {
-                    Ok(Stop::Open(next, size)) => open = Some((next, size)),
-                    Ok(Stop::Close) => {}
-                    Ok(Stop::Gone) => return,
-                    Err(error) => {
-                        self.set_torch(0);
-                        eprintln!("braun: session {}: {error}", self.id);
-                        tell(&self.socket, &Reply::Failed(0, error));
+                Request::Open(id) => {
+                    if !self.open_stream(&id, None, &mut open) {
+                        return;
                     }
-                },
-                Request::OpenSize(id, width, height) => match self.stream(&id, Some((width, height))) {
-                    Ok(Stop::Open(next, size)) => open = Some((next, size)),
-                    Ok(Stop::Close) => {}
-                    Ok(Stop::Gone) => return,
-                    Err(error) => {
-                        self.set_torch(0);
-                        eprintln!("braun: session {}: {error}", self.id);
-                        tell(&self.socket, &Reply::Failed(0, error));
+                }
+                Request::OpenSize(id, width, height) => {
+                    if !self.open_stream(&id, Some((width, height)), &mut open) {
+                        return;
                     }
-                },
+                }
                 Request::Zoom(zoom) => self.zoom = zoom,
                 Request::Torch(level) => self.set_torch(level),
                 Request::Shoot(shot, _) => tell(
@@ -288,6 +278,44 @@ impl Session {
                 ),
                 Request::Close => self.set_torch(0),
                 Request::Focus(..) | Request::Release(_) | Request::Exposure(_) => {}
+            }
+        }
+    }
+
+    /// Opens `id` and runs its stream loop. If the very first frame after a
+    /// cold boot times out in a high-resolution sensor mode, retry the open
+    /// once before reporting the failure to the client; subsequent attempts
+    /// normally deliver frames immediately.
+    fn open_stream(
+        &mut self,
+        id: &str,
+        size: Option<(u32, u32)>,
+        open: &mut Option<(String, Option<(u32, u32)>)>,
+    ) -> bool {
+        let mut attempt = 0u32;
+        loop {
+            match self.stream(id, size) {
+                Ok(Stop::Open(next, next_size)) => {
+                    *open = Some((next, next_size));
+                    return true;
+                }
+                Ok(Stop::Close) => return true,
+                Ok(Stop::Gone) => return false,
+                Err(error) => {
+                    if attempt < 1 && error.ends_with("no frame from the sensor") {
+                        attempt += 1;
+                        eprintln!(
+                            "braun: session {}: {error}; retrying {id} after first-frame timeout",
+                            self.id
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        continue;
+                    }
+                    self.set_torch(0);
+                    eprintln!("braun: session {}: {error}", self.id);
+                    tell(&self.socket, &Reply::Failed(0, error));
+                    return true;
+                }
             }
         }
     }
