@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use ash::vk;
 
 use crate::camera::{Camera, Pipeline, SHADING_NODES, turned};
-use crate::isp::{self, CLIP_RAMP, PREVIEW_CELLS, Rendering, Stats, Tone, ZONES_X, ZONES_Y};
+use crate::isp::{self, CLIP_RAMP, Rendering, Stats, Tone, ZONES_X, ZONES_Y};
 
 const SHADER_WGSL: &str = include_str!("preview.wgsl");
 const WORKGROUP_SIZE: u32 = 16;
@@ -862,7 +862,7 @@ impl GpuSession {
         let cells_y = camera.height as usize / 2;
         let (seen_x, seen_y) = isp::cropped(cells_x, cells_y, zoom);
         let (first_x, first_y) = ((cells_x - seen_x) / 2, (cells_y - seen_y) / 2);
-        let step = seen_x.div_ceil(PREVIEW_CELLS).max(1);
+        let step = seen_x.div_ceil(isp::preview_cells(camera)).max(1);
         let width = seen_x / step;
         let height = seen_y / step;
         let (out_width, out_height) = turned(width, height, camera.rotation);

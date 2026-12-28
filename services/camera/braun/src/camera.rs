@@ -222,6 +222,7 @@ pub struct Finish {
     pub denoise: f32,
 }
 
+#[derive(Clone)]
 pub struct Colour {
     /// Grey under the known illuminants, warm to cool; empty when the
     /// camera has no tuning, which leaves white balance to grey world.
@@ -264,6 +265,7 @@ impl Colour {
 }
 
 /// A focus motor.
+#[derive(Clone)]
 pub struct Lens {
     /// Its media entity.
     pub entity: String,
@@ -292,6 +294,7 @@ pub struct Distortion {
     pub y: Vec<f32>,
 }
 
+#[derive(Clone)]
 pub struct Camera {
     /// How clients name it: the sensor's driver, with its I2C address when
     /// the phone has two of the same sensor. Also its calibration's name.
@@ -396,6 +399,68 @@ impl Camera {
     pub fn upright(&self) -> (u32, u32) {
         let (width, height) = turned(self.width as usize, self.height as usize, self.rotation);
         (width as u32, height as u32)
+    }
+
+    /// This camera opened in sensor mode `width` x `height` (for example the
+    /// IMX906 50MP 8192x6144 or 8K 7680x4320 remosaic modes), with the
+    /// sensor's timing and exposure limits read back for that mode. Fails
+    /// when the sensor has no matching mode instead of silently taking a
+    /// nearby one.
+    pub fn at_size(&self, width: u32, height: u32) -> Result<Camera, String> {
+        let graph = Graph::open(&self.media).map_err(|error| error.to_string())?;
+        let sensor = graph
+            .node(&self.entity)
+            .map_err(|error| format!("{}: {error}", self.entity))?;
+        v4l2::set_subdev_format(&sensor, 0, width, height, self.bayer.mbus_code())
+            .map_err(|error| format!("setting {width}x{height}: {error}"))?;
+        let format = v4l2::subdev_format(&sensor, 0).map_err(|error| error.to_string())?;
+        if format.width != width || format.height != height {
+            return Err(format!(
+                "sensor selected {}x{}, not {width}x{height}",
+                format.width, format.height
+            ));
+        }
+        let exposure = v4l2::range(&sensor, cid::EXPOSURE).map_err(|error| error.to_string())?;
+        let hblank = v4l2::value(&sensor, cid::HBLANK).map_err(|error| error.to_string())?;
+        let pixel_rate = v4l2::value(&sensor, cid::PIXEL_RATE).map_err(|error| error.to_string())?;
+        if pixel_rate <= 0 {
+            return Err("no pixel rate".into());
+        }
+        let line_us = (format.width as f32 + hblank as f32) / pixel_rate as f32 * 1e6;
+        let vblank_range = v4l2::range(&sensor, cid::VBLANK).ok();
+        let vblank_now = v4l2::value(&sensor, cid::VBLANK)
+            .ok()
+            .map_or(0, |value| value.max(0) as u32);
+        let vblank_default = vblank_range
+            .as_ref()
+            .map_or(vblank_now, |range| range.default.max(0) as u32);
+        let vblank_max = vblank_range
+            .as_ref()
+            .map_or(vblank_default, |range| range.max.max(0) as u32);
+        let blanking_extra = vblank_now.saturating_sub(vblank_default) as i64;
+        let max_lines = exposure.max.saturating_sub(blanking_extra).max(exposure.min).max(1) as u32;
+        let still_cap = (150_000.0 / line_us).max(1.0) as u32;
+        let max_lines_still = max_lines
+            .saturating_add(vblank_max.saturating_sub(vblank_default))
+            .min(still_cap.max(max_lines));
+        let preview_cap = (33_000.0 / line_us).max(1.0) as u32;
+        let max_lines_preview = max_lines.max(
+            preview_cap
+                .min(max_lines.saturating_add(vblank_max.saturating_sub(vblank_default)))
+                .min(max_lines_still),
+        );
+        let mut camera = self.clone();
+        camera.width = format.width;
+        camera.height = format.height;
+        camera.line_us = line_us;
+        camera.min_lines = exposure.min.max(1) as u32;
+        camera.max_lines = max_lines;
+        camera.max_lines_preview = max_lines_preview;
+        camera.vblank_default = vblank_default;
+        camera.vblank_max = vblank_max;
+        camera.max_lines_still = max_lines_still;
+        camera.line_step = exposure.step.max(1) as u32;
+        Ok(camera)
     }
 }
 

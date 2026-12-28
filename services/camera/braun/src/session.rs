@@ -195,7 +195,7 @@ impl Sweep {
 
 /// Why streaming stopped.
 enum Stop {
-    Open(String),
+    Open(String, Option<(u32, u32)>),
     Close,
     Gone,
 }
@@ -238,7 +238,8 @@ impl Session {
         let mut open = None;
         loop {
             let request = match open.take() {
-                Some(id) => Request::Open(id),
+                Some((id, Some((width, height)))) => Request::OpenSize(id, width, height),
+                Some((id, None)) => Request::Open(id),
                 None => match self.next(true) {
                     Ok(Some((request, _))) => request,
                     Ok(None) => continue,
@@ -246,8 +247,18 @@ impl Session {
                 },
             };
             match request {
-                Request::Open(id) => match self.stream(&id) {
-                    Ok(Stop::Open(next)) => open = Some(next),
+                Request::Open(id) => match self.stream(&id, None) {
+                    Ok(Stop::Open(next, size)) => open = Some((next, size)),
+                    Ok(Stop::Close) => {}
+                    Ok(Stop::Gone) => return,
+                    Err(error) => {
+                        self.set_torch(0);
+                        eprintln!("braun: session {}: {error}", self.id);
+                        tell(&self.socket, &Reply::Failed(0, error));
+                    }
+                },
+                Request::OpenSize(id, width, height) => match self.stream(&id, Some((width, height))) {
+                    Ok(Stop::Open(next, size)) => open = Some((next, size)),
                     Ok(Stop::Close) => {}
                     Ok(Stop::Gone) => return,
                     Err(error) => {
@@ -272,14 +283,21 @@ impl Session {
         }
     }
 
-    /// Streams camera `id` until the client asks for another, closes it or
-    /// leaves, or another session takes the camera.
-    fn stream(&mut self, id: &str) -> Result<Stop, String> {
+    /// Streams camera `id` in sensor mode `size` (when given) until the
+    /// client asks for another, closes it or leaves, or another session takes
+    /// the camera.
+    fn stream(&mut self, id: &str, size: Option<(u32, u32)>) -> Result<Stop, String> {
         WANTED.store(self.id, Ordering::SeqCst);
         let _hardware = HARDWARE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let camera = find(id).ok_or_else(|| format!("no camera {id}"))?;
+        let base = find(id).ok_or_else(|| format!("no camera {id}"))?;
+        let camera = match size {
+            Some((width, height)) if base.width != width || base.height != height => {
+                Arc::new(base.at_size(width, height).map_err(|error| format!("{}: {error}", base.name))?)
+            }
+            _ => base,
+        };
         let failed = |error: std::io::Error| format!("{}: {error}", camera.name);
         let gpu = gpu();
         let gpu_dmabuf = gpu.as_ref().is_some_and(|gpu| gpu.supports_dmabuf());
@@ -370,8 +388,17 @@ impl Session {
                     Err(()) => return Ok(Stop::Gone),
                 };
                 match request {
-                    Request::Open(next) if next != id => return Ok(Stop::Open(next)),
-                    Request::Open(_) => {}
+                    Request::Open(next) => {
+                        if next != id || size.is_some() {
+                            return Ok(Stop::Open(next, None));
+                        }
+                    }
+                    Request::OpenSize(next, width, height) => {
+                        let requested = Some((width, height));
+                        if next != id || size != requested {
+                            return Ok(Stop::Open(next, requested));
+                        }
+                    }
                     Request::Close => {
                         if let Some((shot, _, _)) = pending_shot.take() {
                             tell(
@@ -852,8 +879,13 @@ fn step_sweep(
 /// Takes the bracketed burst around `exposure`.
 fn burst(device: &mut Device, exposure: Exposure) -> std::io::Result<Vec<Group>> {
     let camera = device.camera.clone();
+    // Full-resolution 50MP / 8K modes frame four times the pixels of the
+    // binned preview; one clean frame keeps the burst memory and the CPU
+    // development time bounded instead of holding 16 full-size raws.
+    let high_res = camera.width >= 7000 || camera.height >= 5000;
+    let bracket: &[(f32, usize)] = if high_res { &[(1.0, 1)] } else { &BRACKET };
     let mut groups = Vec::new();
-    for (factor, count) in BRACKET {
+    for &(factor, count) in bracket {
         let total = exposure.on_sensor(&camera) * factor;
         let group_exposure = if factor > 1.0 {
             Exposure::of_with_max(total, &camera, camera.max_lines_still)

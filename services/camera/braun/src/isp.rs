@@ -49,6 +49,14 @@ const NEUTRAL_TO: f32 = 0.4;
 const SHADING_DIM: f32 = 0.4;
 /// The preview is at most about this wide, in source cells.
 pub const PREVIEW_CELLS: usize = 4096;
+
+/// Preview width cap for a camera. Full-resolution 50MP/8K sensor modes have
+/// four times the cells of the binned preview; capping them keeps the
+/// full-screen viewfinder fluid while photos still develop at full size.
+pub fn preview_cells(camera: &Camera) -> usize {
+    let cells = (camera.width as usize / 2) * (camera.height as usize / 2);
+    if cells > 8_000_000 { 2048 } else { PREVIEW_CELLS }
+}
 /// The most digital gain auto exposure adds once time and analogue gain
 /// are spent: a dark scene is brightened as the RedMagic brightens it.
 const MAX_DIGITAL: f32 = 8.0;
@@ -572,7 +580,7 @@ pub fn undistort_preview(
     let cells_y = camera.height as usize / 2;
     let (seen_x, seen_y) = cropped(cells_x, cells_y, zoom);
     let (first_x, first_y) = ((cells_x - seen_x) / 2, (cells_y - seen_y) / 2);
-    let step = seen_x.div_ceil(PREVIEW_CELLS).max(1);
+    let step = seen_x.div_ceil(preview_cells(camera)).max(1);
     let cells_w = seen_x / step;
     let cells_h = seen_y / step;
     let (out_w, out_h) = turned(cells_w, cells_h, camera.rotation);
@@ -1066,7 +1074,7 @@ pub fn preview(
     let cells_y = camera.height as usize / 2;
     let (seen_x, seen_y) = cropped(cells_x, cells_y, zoom);
     let (first_x, first_y) = ((cells_x - seen_x) / 2, (cells_y - seen_y) / 2);
-    let step = seen_x.div_ceil(PREVIEW_CELLS).max(1);
+    let step = seen_x.div_ceil(preview_cells(camera)).max(1);
     let width = seen_x / step;
     let height = seen_y / step;
     let (out_width, out_height) = turned(width, height, camera.rotation);
@@ -1387,16 +1395,16 @@ pub fn preview_size(camera: &Camera, zoom: f32) -> (usize, usize) {
     let cells_x = camera.width as usize / 2;
     let cells_y = camera.height as usize / 2;
     let (seen_x, seen_y) = cropped(cells_x, cells_y, zoom);
-    let step = seen_x.div_ceil(PREVIEW_CELLS).max(1);
+    let step = seen_x.div_ceil(preview_cells(camera)).max(1);
     turned(seen_x / step, seen_y / step, camera.rotation)
 }
 
 /// The most bytes a preview of `camera` takes, at any zoom: it is at most
-/// `PREVIEW_CELLS` wide, in the frame's aspect.
+/// `preview_cells(camera)` wide, in the frame's aspect.
 pub fn largest_preview(camera: &Camera) -> usize {
     let cells_x = camera.width as usize / 2;
     let cells_y = camera.height as usize / 2;
-    let width = cells_x.min(PREVIEW_CELLS);
+    let width = cells_x.min(preview_cells(camera));
     let height = width * cells_y / cells_x.max(1) + 2;
     width * height * 4
 }

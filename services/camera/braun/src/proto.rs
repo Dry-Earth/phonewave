@@ -43,6 +43,9 @@ impl VideoCodec {
 pub enum Request {
     /// Open camera `id`, closing the one open.
     Open(String),
+    /// Open camera `id` in sensor mode `width` x `height` (for example
+    /// 8192x6144 for 50MP photos or 7680x4320 for 8K), closing the one open.
+    OpenSize(String, u32, u32),
     Close,
     /// Focus on this point of the preview, 0 to 1 across and down.
     Focus(f32, f32),
@@ -148,6 +151,12 @@ impl Request {
                 out.push(1);
                 out.extend_from_slice(id.as_bytes());
             }
+            Request::OpenSize(id, width, height) => {
+                out.push(11);
+                out.extend_from_slice(id.as_bytes());
+                out.extend_from_slice(&width.to_le_bytes());
+                out.extend_from_slice(&height.to_le_bytes());
+            }
             Request::Close => out.push(2),
             Request::Focus(x, y) => {
                 out.push(3);
@@ -207,6 +216,19 @@ impl Request {
         let mut reader = Reader(rest);
         Some(match kind {
             1 => Request::Open(reader.rest()),
+            11 => {
+                let rest = std::mem::take(&mut reader.0);
+                if rest.len() < 8 {
+                    return None;
+                }
+                let (id, size) = rest.split_at(rest.len() - 8);
+                let width = u32::from_le_bytes(size[..4].try_into().ok()?);
+                let height = u32::from_le_bytes(size[4..].try_into().ok()?);
+                if id.is_empty() || width == 0 || height == 0 {
+                    return None;
+                }
+                Request::OpenSize(String::from_utf8_lossy(id).into_owned(), width, height)
+            }
             2 => Request::Close,
             3 => Request::Focus(reader.f32()?, reader.f32()?),
             4 => Request::Zoom(reader.f32()?),

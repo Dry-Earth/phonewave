@@ -62,7 +62,7 @@ impl Settings {
         } else {
             height & !1
         };
-        if !(16..=4096).contains(&width) || !(16..=2304).contains(&height) {
+        if !(16..=7680).contains(&width) || !(16..=4320).contains(&height) {
             return Err(format!("recording size {width}x{height} is out of range"));
         }
         let fps = if fps == 0 { DEFAULT_FPS } else { fps };
