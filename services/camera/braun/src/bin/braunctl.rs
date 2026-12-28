@@ -9,6 +9,18 @@ use braun::client::{self, Session};
 use braun::proto::{Reply, Request, VideoCodec};
 use braun::torch;
 
+/// `Open` for camera `id`, or `OpenSize` when `BRAUNCTL_SIZE=WxH` (for
+/// example `BRAUNCTL_SIZE=7680x4320`) asks for an explicit sensor mode.
+fn open_request(id: &str) -> Request {
+    if let Ok(size) = std::env::var("BRAUNCTL_SIZE")
+        && let Some((width, height)) = size.split_once('x')
+        && let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>())
+    {
+        return Request::OpenSize(id.to_string(), width, height);
+    }
+    Request::Open(id.to_string())
+}
+
 const USAGE: &str = "usage:
   braunctl list               the cameras, found here without the daemon
   braunctl cameras            the cameras braun offers
@@ -212,7 +224,7 @@ fn cameras() -> Result<(), String> {
 /// BGRA, and its size.
 fn settled(session: &mut Session, id: &str) -> Result<(Vec<u8>, u32, u32), String> {
     session
-        .send(&Request::Open(id.to_string()), &[])
+        .send(&open_request(id), &[])
         .map_err(|error| error.to_string())?;
     let started = Instant::now();
     let mut frames = 0;
@@ -367,7 +379,7 @@ fn record(
 fn focus(id: &str, x: f32, y: f32) -> Result<(), String> {
     let mut session = Session::connect().map_err(|error| format!("braun: {error}"))?;
     session
-        .send(&Request::Open(id.to_string()), &[])
+        .send(&open_request(id), &[])
         .map_err(|error| error.to_string())?;
     let started = Instant::now();
     let mut frames = 0u32;
