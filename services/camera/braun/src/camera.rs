@@ -82,6 +82,17 @@ pub enum Bayer {
 }
 
 impl Bayer {
+    /// Parses a calibration file's Bayer order name.
+    fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "bggr" => Some(Bayer::Bggr),
+            "gbrg" => Some(Bayer::Gbrg),
+            "grbg" => Some(Bayer::Grbg),
+            "rggb" => Some(Bayer::Rggb),
+            _ => None,
+        }
+    }
+
     /// The 10-bit Bayer media bus codes.
     fn from_code(code: u32) -> Option<Self> {
         match code {
@@ -782,6 +793,14 @@ fn calibrate(camera: &mut Camera, calibration: &Calibration) {
         .or((calibration.role == Some(Role::Main)).then_some(1.0));
     if let Some(rotation) = calibration.rotation {
         camera.rotation = clockwise(rotation);
+    }
+    if let Some(name) = &calibration.bayer {
+        match Bayer::from_name(name) {
+            Some(bayer) => camera.bayer = bayer,
+            None => camera
+                .notes
+                .push(format!("calibration bayer {name}: unknown, ignored")),
+        }
     }
     if let (Some(lens), Some(focus)) = (&mut camera.lens, &calibration.focus) {
         let (min, max) = (*lens.travel.start(), *lens.travel.end());

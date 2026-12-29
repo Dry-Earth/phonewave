@@ -56,6 +56,10 @@ pub struct Calibration {
     /// Overrides the kernel's `camera_sensor_rotation` (counter-clockwise
     /// correction, as the kernel states it) where the device tree is wrong.
     pub rotation: Option<u32>,
+    /// Overrides the sensor's Bayer order where the driver's format code does
+    /// not describe the pixels the module actually outputs: "rggb", "grbg",
+    /// "gbrg" or "bggr".
+    pub bayer: Option<String>,
     pub focus: Option<Focus>,
     pub distortion: Option<Distortion>,
     #[serde(default)]
