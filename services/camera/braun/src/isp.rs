@@ -1636,6 +1636,17 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
         }
         return;
     }
+    if std::env::var_os("BRAUN_DEBUG_AWB").is_some() {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 0 {
+            eprintln!(
+                "braun: awb raw rg={:.4} bg={:.4} light={:.1}",
+                sum[0] / sum[1],
+                sum[2] / sum[1],
+                rendering.light
+            );
+        }
+    }
     let light = project(colour, &mut rg, &mut bg).0;
     rendering.light += (light - rendering.light) * AWB_SPEED;
     rendering.ct = shown_ct(rendering.light);
