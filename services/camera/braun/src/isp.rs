@@ -1656,6 +1656,15 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
         let (rg, bg) = locus_at(colour, rendering.ct);
         rendering.wb = [1.0 / rg, 1.0, 1.0 / bg];
     }
+    if std::env::var_os("BRAUN_DEBUG_AWB").is_some() {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 1 {
+            eprintln!(
+                "braun: awb pick projected rg={:.4} bg={:.4} light={:.1} ct={:.1} wb={:.3}/{:.3}/{:.3}",
+                rg, bg, light, rendering.ct, rendering.wb[0], rendering.wb[1], rendering.wb[2]
+            );
+        }
+    }
     rendering.huesat = huesat_at(colour, rendering.ct);
     if rendering.huesat.is_some() {
         rendering.ccm = ccm_at(colour, rendering.ct, lux);

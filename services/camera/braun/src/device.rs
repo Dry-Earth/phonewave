@@ -714,6 +714,23 @@ impl Device {
         // SAFETY: the driver filled this buffer and gave it back; it is not
         // queued again until the frame is dropped by the next dequeue.
         let data = unsafe { std::slice::from_raw_parts(mapping.data, size.min(mapping.length)) };
+        if std::env::var_os("BRAUN_DUMP_RAW").is_some() {
+            static DUMPED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let _ = std::fs::write("/tmp/braun-raw.bin", data);
+                eprintln!(
+                    "braun: dumped raw {}x{} stride {} ({} bytes) bayer {:?} rotation {} mirror {}",
+                    self.camera.width,
+                    self.camera.height,
+                    self.main.stride,
+                    data.len(),
+                    self.camera.bayer,
+                    self.camera.rotation,
+                    self.camera.mirror
+                );
+            }
+        }
         Ok(Frame {
             index: main_index as usize,
             data,
