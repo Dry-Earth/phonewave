@@ -52,6 +52,8 @@ sensors describe it. A calibration file:
 role = "main"            # main, ultrawide, telephoto or auxiliary
 zoom = 1.0               # the main camera's zoom that shows what this one does
 rotation = 270           # optional, as camera_sensor_rotation states it
+bayer = "rggb"           # optional, if the driver's Bayer order is wrong
+quad_bayer = true        # optional, for a 4x4 Quad Bayer sensor
 
 [focus]
 travel = [0x500, 0xc00]  # what the sweep covers

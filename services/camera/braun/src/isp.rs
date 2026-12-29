@@ -1159,6 +1159,165 @@ fn finish_pixels(
     });
 }
 
+/// CPU fallback for a Quad Bayer sensor: the block grid (one value per 2x2
+/// same-colour block) is a normal Bayer mosaic, demosaiced here with
+/// bilinear neighbours. Every full-resolution pixel is then uploaded from its
+/// own colour block as brightness detail.
+#[allow(clippy::too_many_arguments)]
+fn preview_quad(
+    data: &[u8],
+    stride: usize,
+    camera: &Camera,
+    rendering: &Rendering,
+    digital: f32,
+    zoom: f32,
+    tone: &Tone,
+) -> (Preview, Stats) {
+    let cells_x = camera.width as usize / 2;
+    let cells_y = camera.height as usize / 2;
+    let (seen_x, seen_y) = cropped(cells_x, cells_y, zoom);
+    let (first_x, first_y) = ((cells_x - seen_x) / 2, (cells_y - seen_y) / 2);
+    let step = seen_x.div_ceil(preview_cells(camera)).max(1);
+    let width = seen_x / step;
+    let height = seen_y / step;
+    let (out_width, out_height) = turned(width, height, camera.rotation);
+    let mut bgra = vec![255u8; out_width * out_height * 4];
+
+    let mut means = vec![0f32; cells_x * cells_y];
+    let mut maxs = vec![0u16; cells_x * cells_y];
+    for by in 0..cells_y {
+        let rows = [
+            &data[(2 * by) * stride..][..stride],
+            &data[(2 * by + 1) * stride..][..stride],
+        ];
+        for bx in 0..cells_x {
+            let values = [
+                camera.sample(rows[0], 2 * bx),
+                camera.sample(rows[0], 2 * bx + 1),
+                camera.sample(rows[1], 2 * bx),
+                camera.sample(rows[1], 2 * bx + 1),
+            ];
+            let at = by * cells_x + bx;
+            means[at] = (values[0] + values[1] + values[2] + values[3]) * 0.25;
+            let brightest = values.into_iter().fold(0.0f32, f32::max);
+            maxs[at] = brightest.round().clamp(0.0, 65535.0) as u16;
+        }
+    }
+    let cell = camera.bayer.cell();
+    let mut channel_of = [[1usize; 2]; 2];
+    channel_of[cell[0].1][cell[0].0] = 0;
+    channel_of[cell[3].1][cell[3].0] = 2;
+    let mean_at = |bx: isize, by: isize| -> f32 {
+        let x = bx.clamp(0, cells_x as isize - 1) as usize;
+        let y = by.clamp(0, cells_y as isize - 1) as usize;
+        means[y * cells_x + x]
+    };
+
+    let black = camera.black;
+    let scale = 1.0 / (1023.0 - black);
+    let clip = camera.clip;
+    let knee = clip - CLIP_RAMP;
+    let inv_clip_ramp = 1.0 / CLIP_RAMP;
+    let [wr, wg, wb] = rendering.wb;
+    let m = rendering.ccm;
+    let has_shading = !camera.colour.shading.is_empty();
+    let mut shader = Shader::new(cells_x);
+    let mut zones = vec![[0f64; 3]; ZONES_X * ZONES_Y];
+    let mut counts = vec![0u32; ZONES_X * ZONES_Y];
+    let mut histogram = [0u32; 256];
+    let mut luminance = 0f64;
+
+    for y in 0..height {
+        let cell_y = first_y + y * step;
+        let by = cell_y;
+        if has_shading {
+            shader.row(&rendering.shading, by, cells_y);
+        }
+        let zy = y * ZONES_Y / height;
+        for x in 0..width {
+            let cell_x = first_x + x * step;
+            let bx = cell_x;
+            let own = channel_of[by % 2][bx % 2];
+            let centre = mean_at(bx as isize, by as isize);
+            let left = mean_at(bx as isize - 1, by as isize);
+            let right = mean_at(bx as isize + 1, by as isize);
+            let up = mean_at(bx as isize, by as isize - 1);
+            let down = mean_at(bx as isize, by as isize + 1);
+            let ul = mean_at(bx as isize - 1, by as isize - 1);
+            let ur = mean_at(bx as isize + 1, by as isize - 1);
+            let dl = mean_at(bx as isize - 1, by as isize + 1);
+            let dr = mean_at(bx as isize + 1, by as isize + 1);
+            let (mut rd, mut gd, mut bd) = (centre, centre, centre);
+            if own == 0 {
+                gd = (left + right + up + down) * 0.25;
+                bd = (ul + ur + dl + dr) * 0.25;
+            } else if own == 2 {
+                gd = (left + right + up + down) * 0.25;
+                rd = (ul + ur + dl + dr) * 0.25;
+            } else if channel_of[by % 2][(bx + 1) % 2] == 0 {
+                rd = (left + right) * 0.5;
+                bd = (up + down) * 0.5;
+            } else {
+                bd = (left + right) * 0.5;
+                rd = (up + down) * 0.5;
+            }
+            let shade = if has_shading {
+                shader.at(cell_x)
+            } else {
+                [1.0; 3]
+            };
+            let r = (rd - black).max(0.0) * scale * shade[0];
+            let g = (gd - black).max(0.0) * scale * shade[1];
+            let b = (bd - black).max(0.0) * scale * shade[2];
+            let brightest = maxs[by * cells_x + bx] as f32;
+            let clipped = [
+                own == 0 && brightest >= knee,
+                own == 1 && brightest >= knee,
+                own == 2 && brightest >= knee,
+            ];
+            let mut rgb = [
+                lift(r * wr, digital),
+                lift(g * wg, digital),
+                lift(b * wb, digital),
+            ];
+            luminance += (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) as f64;
+            if brightest < clip {
+                let zone = zy * ZONES_X + x * ZONES_X / width;
+                zones[zone][0] += r as f64;
+                zones[zone][1] += g as f64;
+                zones[zone][2] += b as f64;
+                counts[zone] += 1;
+            }
+            let hbin = (((brightest - black).max(0.0) * scale * 255.0) as usize).min(255);
+            histogram[hbin] += 1;
+            if brightest > knee {
+                let clipping = ((brightest - knee) * inv_clip_ramp).min(1.0);
+                rgb = clipped_light(rgb, clipped, clipping);
+            }
+            let [red, green, blue] = tone.display([
+                m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2],
+                m[3] * rgb[0] + m[4] * rgb[1] + m[5] * rgb[2],
+                m[6] * rgb[0] + m[7] * rgb[1] + m[8] * rgb[2],
+            ]);
+            let (ox, oy) = place(x, y, width, height, camera.rotation, camera.mirror);
+            let at = (oy * out_width + ox) * 4;
+            bgra[at] = blue;
+            bgra[at + 1] = green;
+            bgra[at + 2] = red;
+        }
+    }
+    let cells = (width * height) as u32;
+    let stats = stats_from_raw(&histogram, zones, counts, luminance, cells);
+    (
+        Preview {
+            width: out_width,
+            height: out_height,
+            bgra,
+        },
+        stats,
+    )
+}
+
 /// Renders frame `data` (`stride` bytes a row) of `camera` to an
 /// upright preview with `rendering` and `digital` gain, and gathers its
 /// statistics. `zoom` crops the middle of the frame: the preview and the
@@ -1173,6 +1332,9 @@ pub fn preview(
     zoom: f32,
     tone: &Tone,
 ) -> (Preview, Stats) {
+    if camera.quad_bayer {
+        return preview_quad(data, stride, camera, rendering, digital, zoom, tone);
+    }
     let cells_x = camera.width as usize / 2;
     let cells_y = camera.height as usize / 2;
     let (seen_x, seen_y) = cropped(cells_x, cells_y, zoom);
