@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use ash::vk;
 
-use crate::camera::{Camera, Pipeline, SHADING_NODES, turned};
+use crate::camera::{Camera, HUESAT_HUES, Pipeline, SHADING_NODES, turned};
 use crate::isp::{self, CLIP_RAMP, Rendering, Stats, Tone, ZONES_X, ZONES_Y};
 
 const SHADER_WGSL: &str = include_str!("preview.wgsl");
@@ -32,9 +32,10 @@ struct Params {
     ccm1: [f32; 4],
     ccm2: [f32; 4],
     shading: [[f32; 4]; SHADING_NODES],
+    huesat: [[f32; 4]; HUESAT_HUES],
 }
 
-const _: () = assert!(size_of::<Params>() == 3696);
+const _: () = assert!(size_of::<Params>() == 5136);
 
 /// Compiles `preview.wgsl` into SPIR-V 1.3 words for Vulkan 1.1.
 fn compile_shader() -> Result<Vec<u32>, String> {
@@ -877,13 +878,22 @@ impl GpuSession {
         let clip = camera.clip;
         let knee = clip - CLIP_RAMP;
         let has_shading = !camera.colour.shading.is_empty();
+        let has_huesat = rendering.huesat.is_some();
         let is_mtk = matches!(camera.pipeline, Pipeline::MtkSeninf { .. });
-        let flags =
-            u32::from(camera.mirror) | (u32::from(is_mtk) << 1) | (u32::from(has_shading) << 2);
+        let flags = u32::from(camera.mirror)
+            | (u32::from(is_mtk) << 1)
+            | (u32::from(has_shading) << 2)
+            | (u32::from(has_huesat) << 3);
 
         let mut shading = [[1.0f32; 4]; SHADING_NODES];
         if has_shading {
             for (dst, src) in shading.iter_mut().zip(&rendering.shading) {
+                *dst = [src[0], src[1], src[2], 0.0];
+            }
+        }
+        let mut huesat = [[0.0f32, 1.0, 1.0, 0.0]; HUESAT_HUES];
+        if let Some(lut) = &rendering.huesat {
+            for (dst, src) in huesat.iter_mut().zip(lut) {
                 *dst = [src[0], src[1], src[2], 0.0];
             }
         }
@@ -920,6 +930,7 @@ impl GpuSession {
             ccm1: [m[3], m[4], m[5], 0.0],
             ccm2: [m[6], m[7], m[8], 0.0],
             shading,
+            huesat,
         };
 
         // SAFETY: params_buf is mapped and sized to size_of::<Params>().

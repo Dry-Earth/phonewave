@@ -404,7 +404,8 @@ pub fn develop(
                 rgb[2].data[at] * wb,
             ]
             .map(|value| lift(value * scale, digital));
-            let colour = if shortest_clipped[y / 2 * cells_x + x / 2] {
+            let clipped = shortest_clipped[y / 2 * cells_x + x / 2];
+            let mut colour = if clipped {
                 [TONE_RANGE; 3]
             } else {
                 [
@@ -413,6 +414,11 @@ pub fn develop(
                     m[6] * r + m[7] * g + m[8] * b,
                 ]
             };
+            if !clipped {
+                if let Some(lut) = &rendering.huesat {
+                    colour = isp::apply_huesat(colour, lut);
+                }
+            }
             // Never mirrored: the preview is, for framing, but a photo keeps
             // the scene as it is, text readable.
             let (ox, oy) = place(x, y, width, height, camera.rotation, false);

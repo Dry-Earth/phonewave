@@ -15,7 +15,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::camera::{Ccm, Colour, Distortion, Finish, GammaCurve, LocusPoint, Look, Role, SHADING_NODES, Shading, WbGain};
+use crate::camera::{Ccm, Colour, Distortion, Finish, GammaCurve, HueSat, HUESAT_HUES, LocusPoint, Look, Role, SHADING_NODES, Shading, WbGain};
 
 pub const SENSORS: &str = "/usr/share/braun/sensors";
 pub const CALIBRATION: &str = "/etc/braun";
@@ -69,6 +69,8 @@ pub struct Calibration {
     #[serde(default)]
     pub look: Vec<Look>,
     #[serde(default)]
+    pub huesat: Vec<HueSatMap>,
+    #[serde(default)]
     pub wb: Vec<WbGain>,
     #[serde(default)]
     pub gamma: Vec<GammaCurve>,
@@ -94,6 +96,16 @@ pub struct ShadingMap {
     pub blue: Vec<f32>,
     #[serde(default)]
     pub lux: Option<[f32; 2]>,
+}
+
+/// Per-hue summary of the stock DNG ProfileHueSatMap at one illuminant.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HueSatMap {
+    pub ct: f32,
+    pub hue: Vec<f32>,
+    pub sat: Vec<f32>,
+    pub val: Vec<f32>,
 }
 
 fn load<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
@@ -200,6 +212,31 @@ impl Calibration {
         if self.look.windows(2).any(|w| w[0].ct >= w[1].ct) {
             return Err("look temperatures must go warm to cool".into());
         }
+        if self.huesat.iter().any(|h| {
+            !h.ct.is_finite()
+                || h.ct <= 0.0
+                || h.hue.len() != HUESAT_HUES
+                || h.sat.len() != HUESAT_HUES
+                || h.val.len() != HUESAT_HUES
+                || h.hue.iter().chain(&h.sat).chain(&h.val).any(|v| !v.is_finite())
+                || h.sat.iter().any(|v| *v <= 0.0)
+                || h.val.iter().any(|v| *v <= 0.0)
+        }) {
+            return Err("huesat must have 90 finite hue/sat/val entries".into());
+        }
+        if self.huesat.windows(2).any(|w| w[0].ct >= w[1].ct) {
+            return Err("huesat temperatures must go warm to cool".into());
+        }
+        let huesats: Vec<HueSat> = self
+            .huesat
+            .iter()
+            .map(|h| HueSat {
+                ct: h.ct,
+                hue: h.hue.as_slice().try_into().unwrap(),
+                sat: h.sat.as_slice().try_into().unwrap(),
+                val: h.val.as_slice().try_into().unwrap(),
+            })
+            .collect();
         if self
             .wb
             .iter()
@@ -228,6 +265,7 @@ impl Calibration {
             shading,
             finish,
             looks: self.look.clone(),
+            huesats,
             wb: self.wb.clone(),
             gamma: self.gamma.first().map(|g| g.values.clone()),
         })

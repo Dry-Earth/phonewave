@@ -25,6 +25,8 @@ struct Params {
     ccm2: vec4<f32>,
     // 17x13 = 221 lens shading nodes [r, g, b, 0]
     shading: array<vec4<f32>, 221>,
+    // 90 hue divisions: [hue shift degrees, sat scale, val scale, 0]
+    huesat: array<vec4<f32>, 90>,
 }
 
 @group(0) @binding(0) var<storage, read> raw_words: array<u32>;
@@ -87,6 +89,59 @@ fn shading_at(cell_x: u32, cell_y: u32, cells_x: u32, cells_y: u32) -> vec3<f32>
 
 fn lift_rgb(v: vec3<f32>, digital: f32) -> vec3<f32> {
     return v * digital / (vec3<f32>(1.0) + (digital - 1.0) * max(v, vec3<f32>(0.0)));
+}
+
+fn rgb_to_hsv(rgb: vec3<f32>) -> vec3<f32> {
+    let maxv = max(max(rgb.x, rgb.y), rgb.z);
+    let minv = min(min(rgb.x, rgb.y), rgb.z);
+    let d = maxv - minv;
+    var h = 0.0;
+    if d > 1e-9 {
+        if maxv == rgb.x {
+            h = (rgb.y - rgb.z) / d;
+        } else if maxv == rgb.y {
+            h = (rgb.z - rgb.x) / d + 2.0;
+        } else {
+            h = (rgb.x - rgb.y) / d + 4.0;
+        }
+        h = h / 6.0;
+        h = fract(h);
+    }
+    let s = select(0.0, d / maxv, maxv > 1e-9);
+    return vec3<f32>(h, s, maxv);
+}
+
+fn hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
+    let h6 = fract(hsv.x) * 6.0;
+    let c = hsv.z * hsv.y;
+    let x = c * (1.0 - abs((h6 - 2.0 * floor(h6 / 2.0)) - 1.0));
+    var rgb = vec3<f32>(c, 0.0, 0.0);
+    if h6 < 1.0 {
+        rgb = vec3<f32>(c, x, 0.0);
+    } else if h6 < 2.0 {
+        rgb = vec3<f32>(x, c, 0.0);
+    } else if h6 < 3.0 {
+        rgb = vec3<f32>(0.0, c, x);
+    } else if h6 < 4.0 {
+        rgb = vec3<f32>(0.0, x, c);
+    } else if h6 < 5.0 {
+        rgb = vec3<f32>(x, 0.0, c);
+    }
+    let m = hsv.z - c;
+    return rgb + vec3<f32>(m);
+}
+
+fn apply_huesat(rgb: vec3<f32>) -> vec3<f32> {
+    let hsv = rgb_to_hsv(rgb);
+    if hsv.y <= 1e-6 || hsv.z <= 1e-9 {
+        return rgb;
+    }
+    let pos = hsv.x * 90.0;
+    let i0 = u32(pos) % 90u;
+    let i1 = (i0 + 1u) % 90u;
+    let f = pos - floor(pos);
+    let d = mix(params.huesat[i0], params.huesat[i1], f);
+    return hsv_to_rgb(vec3<f32>(hsv.x + d.x / 360.0, max(hsv.y * d.y, 0.0), max(hsv.z * d.z, 0.0)));
 }
 
 fn tone_lookup(v: f32) -> u32 {
@@ -218,12 +273,13 @@ fn main(
             rgb = rgb + (vec3<f32>(TONE_RANGE) - rgb) * white;
         }
 
-        let cr_out = dot(params.ccm0.xyz, rgb);
-        let cg_out = dot(params.ccm1.xyz, rgb);
-        let cb_out = dot(params.ccm2.xyz, rgb);
-        let red = tone_lookup(cr_out);
-        let green = tone_lookup(cg_out);
-        let blue = tone_lookup(cb_out);
+        var linear = vec3<f32>(dot(params.ccm0.xyz, rgb), dot(params.ccm1.xyz, rgb), dot(params.ccm2.xyz, rgb));
+        if (flags & 8u) != 0u {
+            linear = apply_huesat(linear);
+        }
+        let red = tone_lookup(linear.x);
+        let green = tone_lookup(linear.y);
+        let blue = tone_lookup(linear.z);
 
         pixel = (0xffu << 24u) | (red << 16u) | (green << 8u) | blue;
     }

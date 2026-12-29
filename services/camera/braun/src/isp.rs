@@ -8,7 +8,8 @@
 //! the stock tuning's gain maps.
 
 use crate::camera::{
-    Camera, Colour, Pipeline, SHADING_COLUMNS, SHADING_NODES, SHADING_ROWS, place, turned,
+    Camera, Colour, HUESAT_HUES, HueSatLut, Pipeline, SHADING_COLUMNS, SHADING_NODES,
+    SHADING_ROWS, place, turned,
 };
 
 /// Linear luminance auto exposure aims the mean at.
@@ -146,20 +147,26 @@ pub struct Rendering {
     /// Lens shading gains for `light` at the exposure's digital gain, red,
     /// green and blue, on the grid of `Shading`.
     pub shading: [[f32; 3]; SHADING_NODES],
+    /// Per-hue DNG look for `ct`, when the camera has huesat tables.
+    pub huesat: Option<HueSatLut>,
 }
 
 impl Rendering {
     pub fn neutral(colour: &Colour) -> Self {
         let ct = SHOWN_CT;
+        let huesat = huesat_at(colour, ct);
         Self {
             wb: wb_gain_at(colour, ct).unwrap_or([2.0, 1.0, 1.6]),
-            ccm: {
+            ccm: if huesat.is_some() {
+                ccm_at(colour, ct, 500.0)
+            } else {
                 let (sat, hue) = look_at(colour, ct);
                 look(ccm_at(colour, ct, 500.0), sat, hue)
             },
             light: ct,
             ct,
             shading: shading_at(colour, ct, 1.0, 500.0),
+            huesat,
         }
     }
 }
@@ -464,6 +471,94 @@ fn look_at(colour: &Colour, ct: f32) -> (f32, f32) {
         a.sat + (b.sat - a.sat) * t,
         a.hue + (b.hue - a.hue) * t,
     )
+}
+
+fn huesat_at(colour: &Colour, ct: f32) -> Option<HueSatLut> {
+    let tables = &colour.huesats;
+    let first = tables.first()?;
+    if tables.len() == 1 {
+        let mut lut = [[0.0f32; 3]; HUESAT_HUES];
+        for i in 0..HUESAT_HUES {
+            lut[i] = [first.hue[i], first.sat[i], first.val[i]];
+        }
+        return Some(lut);
+    }
+    let upper = tables
+        .iter()
+        .position(|t| t.ct >= ct)
+        .unwrap_or(tables.len() - 1)
+        .max(1)
+        .min(tables.len() - 1);
+    let lower = upper - 1;
+    let (a, b) = (&tables[lower], &tables[upper]);
+    let t = if (b.ct - a.ct).abs() < 1e-6 {
+        0.0
+    } else {
+        ((1e6 / ct - 1e6 / a.ct) / (1e6 / b.ct - 1e6 / a.ct)).clamp(0.0, 1.0)
+    };
+    let mut lut = [[0.0f32; 3]; HUESAT_HUES];
+    for i in 0..HUESAT_HUES {
+        lut[i] = [
+            a.hue[i] + (b.hue[i] - a.hue[i]) * t,
+            a.sat[i] + (b.sat[i] - a.sat[i]) * t,
+            a.val[i] + (b.val[i] - a.val[i]) * t,
+        ];
+    }
+    Some(lut)
+}
+
+/// Hue in turns [0, 1), saturation [0, max], value.
+fn rgb_to_hsv(rgb: [f32; 3]) -> (f32, f32, f32) {
+    let [r, g, b] = rgb;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let mut h = if d <= 1e-9 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h = if h < 0.0 { h / 6.0 + 1.0 } else { h / 6.0 };
+    let s = if max > 1e-9 { d / max } else { 0.0 };
+    (h, s, max)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let h6 = h.rem_euclid(1.0) * 6.0;
+    let c = v * s;
+    let x = c * (1.0 - (h6.rem_euclid(2.0) - 1.0).abs());
+    let (r1, g1, b1) = match h6 as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [r1 + m, g1 + m, b1 + m]
+}
+
+/// Apply the per-hue DNG ProfileHueSatMap summary to linear RGB.
+pub fn apply_huesat(rgb: [f32; 3], lut: &HueSatLut) -> [f32; 3] {
+    let (h, s, v) = rgb_to_hsv(rgb);
+    if s <= 1e-6 || v <= 1e-9 {
+        return rgb;
+    }
+    let pos = h * HUESAT_HUES as f32;
+    let i0 = (pos.floor() as usize) % HUESAT_HUES;
+    let i1 = (i0 + 1) % HUESAT_HUES;
+    let f = pos - pos.floor();
+    let a = lut[i0];
+    let b = lut[i1];
+    let dh = a[0] + (b[0] - a[0]) * f;
+    let ss = a[1] + (b[1] - a[1]) * f;
+    let vv = a[2] + (b[2] - a[2]) * f;
+    hsv_to_rgb(h + dh / 360.0, (s * ss).max(0.0), (v * vv).max(0.0))
 }
 
 pub fn look(ccm: [f32; 9], saturation: f32, hue_degrees: f32) -> [f32; 9] {
@@ -1550,8 +1645,13 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
         let (rg, bg) = locus_at(colour, rendering.ct);
         rendering.wb = [1.0 / rg, 1.0, 1.0 / bg];
     }
-    let (sat, hue) = look_at(colour, rendering.ct);
-    rendering.ccm = look(ccm_at(colour, rendering.ct, lux), sat, hue);
+    rendering.huesat = huesat_at(colour, rendering.ct);
+    if rendering.huesat.is_some() {
+        rendering.ccm = ccm_at(colour, rendering.ct, lux);
+    } else {
+        let (sat, hue) = look_at(colour, rendering.ct);
+        rendering.ccm = look(ccm_at(colour, rendering.ct, lux), sat, hue);
+    }
 }
 
 /// The light a scene lit by `light` kelvin is shown as: itself when it is

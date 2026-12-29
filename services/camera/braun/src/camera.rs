@@ -212,6 +212,23 @@ pub struct Look {
     pub hue: f32,
 }
 
+/// Hue divisions of the stock DNG ProfileHueSatMap tables.
+pub const HUESAT_HUES: usize = 90;
+
+/// Per-hue summary of the stock DNG ProfileHueSatMap at one illuminant:
+/// hue shift in degrees, saturation scale and value scale for each of the
+/// 90 hue divisions (0..360 degrees).
+#[derive(Clone)]
+pub struct HueSat {
+    pub ct: f32,
+    pub hue: [f32; HUESAT_HUES],
+    pub sat: [f32; HUESAT_HUES],
+    pub val: [f32; HUESAT_HUES],
+}
+
+/// The interpolated per-hue table used for one frame.
+pub type HueSatLut = [[f32; 3]; HUESAT_HUES];
+
 /// Stock ASF/ANR finish hint for an analogue gain band: sharpening target
 /// (normalized stock ASF positive-gain average) and denoise floor (from the
 /// stock ANR threshold trend).
@@ -238,6 +255,9 @@ pub struct Colour {
     /// Stock hue/saturation look by colour temperature; empty keeps the
     /// generic look.
     pub looks: Vec<Look>,
+    /// Per-hue DNG ProfileHueSatMap summaries by illuminant, warm to cool.
+    /// When present they replace the single global `look` matrix.
+    pub huesats: Vec<HueSat>,
     /// Stock CTEMPWB gains by CCT; when present, white balance uses these
     /// directly instead of inverting the locus.
     pub wb: Vec<WbGain>,
@@ -259,6 +279,7 @@ impl Colour {
             shading: Vec::new(),
             finish: Vec::new(),
             looks: Vec::new(),
+            huesats: Vec::new(),
             wb: Vec::new(),
             gamma: None,
         }
