@@ -492,6 +492,12 @@ impl Camera {
         let mut camera = self.clone();
         camera.width = format.width;
         camera.height = format.height;
+        // A Quad Bayer sensor's binned modes have the sensor combine each
+        // 2x2 same-colour block already, so only its full-resolution mode
+        // needs the Quad Bayer remosaic.
+        camera.quad_bayer = self.quad_bayer
+            && format.width == self.width
+            && format.height == self.height;
         camera.line_us = line_us;
         camera.min_lines = exposure.min.max(1) as u32;
         camera.max_lines = max_lines;
