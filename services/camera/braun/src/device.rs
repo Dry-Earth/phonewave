@@ -479,7 +479,7 @@ impl Device {
                 pad,
                 camera.width,
                 camera.height,
-                camera.bayer.mbus_code(),
+                camera.sensor_bayer.mbus_code(),
             )
         };
         let sensor = graph.node(&camera.entity)?;
@@ -559,7 +559,7 @@ impl Device {
                             2,
                             aux_w,
                             aux_h,
-                            camera.bayer.mbus_code(),
+                            camera.sensor_bayer.mbus_code(),
                         )?;
                         let aux_rdi = graph.node(AUX_RDI)?;
                         v4l2::set_subdev_format(
@@ -567,14 +567,14 @@ impl Device {
                             0,
                             aux_w,
                             aux_h,
-                            camera.bayer.mbus_code(),
+                            camera.sensor_bayer.mbus_code(),
                         )?;
                         v4l2::set_subdev_format(
                             &aux_rdi,
                             1,
                             aux_w,
                             aux_h,
-                            camera.bayer.mbus_code(),
+                            camera.sensor_bayer.mbus_code(),
                         )?;
                         graph.node(AUX_VIDEO)
                     })();
@@ -591,7 +591,7 @@ impl Device {
                 }
                 (
                     graph.node(VIDEO)?,
-                    camera.bayer.fourcc(),
+                    camera.sensor_bayer.fourcc(),
                     camera.width as usize * 5 / 4,
                     0,
                     aux_video,
@@ -608,7 +608,7 @@ impl Device {
                 format(&camsv_sd, 0)?;
                 (
                     graph.node(video)?,
-                    camera.bayer.fourcc_u16(),
+                    camera.sensor_bayer.fourcc_u16(),
                     camera.width as usize * 2,
                     if gpu_dmabuf {
                         0

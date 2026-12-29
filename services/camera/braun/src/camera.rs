@@ -349,7 +349,12 @@ pub struct Camera {
     pub zoom: Option<f32>,
     pub width: u32,
     pub height: u32,
+    /// The Bayer order the frame's pixels are processed as; calibration may
+    /// correct it.
     pub bayer: Bayer,
+    /// The Bayer order the pipeline (sensor, receiver and video node) was
+    /// configured with; the calibration's correction never reaches it.
+    pub sensor_bayer: Bayer,
     /// Lens distortion calibration, where the module has one.
     pub distortion: Option<Distortion>,
     /// In 10-bit codes.
@@ -444,7 +449,7 @@ impl Camera {
         let sensor = graph
             .node(&self.entity)
             .map_err(|error| format!("{}: {error}", self.entity))?;
-        v4l2::set_subdev_format(&sensor, 0, width, height, self.bayer.mbus_code())
+        v4l2::set_subdev_format(&sensor, 0, width, height, self.sensor_bayer.mbus_code())
             .map_err(|error| format!("setting {width}x{height}: {error}"))?;
         let format = v4l2::subdev_format(&sensor, 0).map_err(|error| error.to_string())?;
         if format.width != width || format.height != height {
@@ -738,6 +743,7 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         width: format.width,
         height: format.height,
         bayer,
+        sensor_bayer: bayer,
         distortion: None,
         black: sensor_profile.black.unwrap_or(BLACK),
         clip: sensor_profile.white.unwrap_or(WHITE),
