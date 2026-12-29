@@ -146,12 +146,17 @@ pub fn sensor(model: &str) -> Result<Option<SensorProfile>, String> {
 }
 
 /// The device's calibration of camera `id`, if it has one: /etc's, which
-/// overrides, else the one the boot image's tail carries.
+/// overrides, else the copy built into the kernel image, else the one the
+/// boot image's tail carries.
 pub fn calibration(id: &str) -> Result<Option<Calibration>, String> {
     let file = Path::new(id).with_extension("toml");
     let etc = Path::new(CALIBRATION).join(&file);
     if etc.exists() {
         return load(&etc);
+    }
+    let builtin = Path::new("/sys/class/hummer_cal/braun").join(&file);
+    if builtin.exists() {
+        return load(&builtin);
     }
     let Ok(release) = std::fs::read_to_string("/proc/sys/kernel/osrelease") else {
         return Ok(None);
