@@ -71,6 +71,86 @@ fn pick4(p00: f32, p10: f32, p01: f32, p11: f32, dx: u32, dy: u32) -> f32 {
     return select(top, bot, dy != 0u);
 }
 
+// Quad Bayer helpers: one sample per 2x2 block, laid out as a standard Bayer
+// grid of blocks (R, two greens, B in the same positions as params.cell_*).
+fn raw_block(stride: u32, is_mtk: bool, bx: u32, by: u32) -> vec2<f32> {
+    let left = bx * 2u;
+    let top = by * 2u;
+    let row0 = top * stride;
+    let row1 = (top + 1u) * stride;
+    var p00: f32;
+    var p10: f32;
+    var p01: f32;
+    var p11: f32;
+    if is_mtk {
+        let w0 = raw_words[(row0 + left * 2u) >> 2u];
+        let w1 = raw_words[(row1 + left * 2u) >> 2u];
+        p00 = f32(min((w0 & 0xffffu) >> 4u, 1023u));
+        p10 = f32(min((w0 >> 20u), 1023u));
+        p01 = f32(min((w1 & 0xffffu) >> 4u, 1023u));
+        p11 = f32(min((w1 >> 20u), 1023u));
+    } else {
+        p00 = read_sample_qcom(row0, left);
+        p10 = read_sample_qcom(row0, left + 1u);
+        p01 = read_sample_qcom(row1, left);
+        p11 = read_sample_qcom(row1, left + 1u);
+    }
+    let mean = (p00 + p10 + p01 + p11) * 0.25;
+    return vec2<f32>(mean, max(max(p00, p10), max(p01, p11)));
+}
+
+fn block_channel(bx: u32, by: u32) -> u32 {
+    let px = bx & 1u;
+    let py = by & 1u;
+    if px == params.cell_dx.x && py == params.cell_dy.x {
+        return 0u;
+    }
+    if px == params.cell_dx.w && py == params.cell_dy.w {
+        return 2u;
+    }
+    return 1u;
+}
+
+fn block_mean_clamped(stride: u32, is_mtk: bool, cells_x: u32, cells_y: u32, bx: i32, by: i32) -> f32 {
+    let cx = u32(clamp(bx, 0, i32(cells_x) - 1));
+    let cy = u32(clamp(by, 0, i32(cells_y) - 1));
+    return raw_block(stride, is_mtk, cx, cy).x;
+}
+
+// Returns [r, g, b, brightest raw sample in the block].
+fn quad_sample(stride: u32, is_mtk: bool, cells_x: u32, cells_y: u32, bx: u32, by: u32) -> vec4<f32> {
+    let own = raw_block(stride, is_mtk, bx, by);
+    let c = block_channel(bx, by);
+    let x = i32(bx);
+    let y = i32(by);
+    let left = block_mean_clamped(stride, is_mtk, cells_x, cells_y, x - 1, y);
+    let right = block_mean_clamped(stride, is_mtk, cells_x, cells_y, x + 1, y);
+    let up = block_mean_clamped(stride, is_mtk, cells_x, cells_y, x, y - 1);
+    let down = block_mean_clamped(stride, is_mtk, cells_x, cells_y, x, y + 1);
+    let ul = block_mean_clamped(stride, is_mtk, cells_x, cells_y, x - 1, y - 1);
+    let ur = block_mean_clamped(stride, is_mtk, cells_x, cells_y, x + 1, y - 1);
+    let dl = block_mean_clamped(stride, is_mtk, cells_x, cells_y, x - 1, y + 1);
+    let dr = block_mean_clamped(stride, is_mtk, cells_x, cells_y, x + 1, y + 1);
+    let centre = own.x;
+    var r = centre;
+    var g = centre;
+    var b = centre;
+    if c == 0u {
+        g = (left + right + up + down) * 0.25;
+        b = (ul + ur + dl + dr) * 0.25;
+    } else if c == 2u {
+        g = (left + right + up + down) * 0.25;
+        r = (ul + ur + dl + dr) * 0.25;
+    } else if block_channel(bx + 1u, by) == 0u {
+        r = (left + right) * 0.5;
+        b = (up + down) * 0.5;
+    } else {
+        b = (left + right) * 0.5;
+        r = (up + down) * 0.5;
+    }
+    return vec4<f32>(r, g, b, own.y);
+}
+
 fn shading_at(cell_x: u32, cell_y: u32, cells_x: u32, cells_y: u32) -> vec3<f32> {
     let u = (f32(cell_x) + 0.5) / f32(cells_x) * f32(SHADING_COLS - 1u);
     let v = (f32(cell_y) + 0.5) / f32(cells_y) * f32(SHADING_ROWS - 1u);
@@ -187,37 +267,6 @@ fn main(
 
         let cell_x = first_x + x * step;
         let cell_y = first_y + y * step;
-        let left = cell_x * 2u;
-        let top = cell_y * 2u;
-        let row0 = top * stride;
-        let row1 = (top + 1u) * stride;
-
-        var r0: f32;
-        var g1: f32;
-        var g2: f32;
-        var b0: f32;
-        if is_mtk {
-            let w0 = raw_words[(row0 + left * 2u) >> 2u];
-            let w1 = raw_words[(row1 + left * 2u) >> 2u];
-            let p00 = f32(min((w0 & 0xffffu) >> 4u, 1023u));
-            let p10 = f32(min((w0 >> 20u), 1023u));
-            let p01 = f32(min((w1 & 0xffffu) >> 4u, 1023u));
-            let p11 = f32(min((w1 >> 20u), 1023u));
-            r0 = pick4(p00, p10, p01, p11, params.cell_dx.x, params.cell_dy.x);
-            g1 = pick4(p00, p10, p01, p11, params.cell_dx.y, params.cell_dy.y);
-            g2 = pick4(p00, p10, p01, p11, params.cell_dx.z, params.cell_dy.z);
-            b0 = pick4(p00, p10, p01, p11, params.cell_dx.w, params.cell_dy.w);
-        } else {
-            let r_row = select(row0, row1, params.cell_dy.x != 0u);
-            let g1_row = select(row0, row1, params.cell_dy.y != 0u);
-            let g2_row = select(row0, row1, params.cell_dy.z != 0u);
-            let b_row = select(row0, row1, params.cell_dy.w != 0u);
-            r0 = read_sample_qcom(r_row, left + params.cell_dx.x);
-            g1 = read_sample_qcom(g1_row, left + params.cell_dx.y);
-            g2 = read_sample_qcom(g2_row, left + params.cell_dx.z);
-            b0 = read_sample_qcom(b_row, left + params.cell_dx.w);
-        }
-        let brightest = max(max(r0, g1), max(g2, b0));
 
         let black = params.levels.x;
         let scale = params.levels.y;
@@ -229,9 +278,61 @@ fn main(
             shade = shading_at(cell_x, cell_y, cells_x, cells_y);
         }
 
-        let r = max(r0 - black, 0.0) * scale * shade.x;
-        let g = max((g1 + g2) * 0.5 - black, 0.0) * scale * shade.y;
-        let b = max(b0 - black, 0.0) * scale * shade.z;
+        var brightest: f32;
+        var r: f32;
+        var g: f32;
+        var b: f32;
+        var cr: bool;
+        var cg: bool;
+        var cb: bool;
+        if (flags & 16u) != 0u {
+            let q = quad_sample(stride, is_mtk, cells_x, cells_y, cell_x, cell_y);
+            let own = block_channel(cell_x, cell_y);
+            brightest = q.w;
+            r = max(q.x - black, 0.0) * scale * shade.x;
+            g = max(q.y - black, 0.0) * scale * shade.y;
+            b = max(q.z - black, 0.0) * scale * shade.z;
+            cr = own == 0u && brightest >= knee;
+            cg = own == 1u && brightest >= knee;
+            cb = own == 2u && brightest >= knee;
+        } else {
+            let left = cell_x * 2u;
+            let top = cell_y * 2u;
+            let row0 = top * stride;
+            let row1 = (top + 1u) * stride;
+            var r0: f32;
+            var g1: f32;
+            var g2: f32;
+            var b0: f32;
+            if is_mtk {
+                let w0 = raw_words[(row0 + left * 2u) >> 2u];
+                let w1 = raw_words[(row1 + left * 2u) >> 2u];
+                let p00 = f32(min((w0 & 0xffffu) >> 4u, 1023u));
+                let p10 = f32(min((w0 >> 20u), 1023u));
+                let p01 = f32(min((w1 & 0xffffu) >> 4u, 1023u));
+                let p11 = f32(min((w1 >> 20u), 1023u));
+                r0 = pick4(p00, p10, p01, p11, params.cell_dx.x, params.cell_dy.x);
+                g1 = pick4(p00, p10, p01, p11, params.cell_dx.y, params.cell_dy.y);
+                g2 = pick4(p00, p10, p01, p11, params.cell_dx.z, params.cell_dy.z);
+                b0 = pick4(p00, p10, p01, p11, params.cell_dx.w, params.cell_dy.w);
+            } else {
+                let r_row = select(row0, row1, params.cell_dy.x != 0u);
+                let g1_row = select(row0, row1, params.cell_dy.y != 0u);
+                let g2_row = select(row0, row1, params.cell_dy.z != 0u);
+                let b_row = select(row0, row1, params.cell_dy.w != 0u);
+                r0 = read_sample_qcom(r_row, left + params.cell_dx.x);
+                g1 = read_sample_qcom(g1_row, left + params.cell_dx.y);
+                g2 = read_sample_qcom(g2_row, left + params.cell_dx.z);
+                b0 = read_sample_qcom(b_row, left + params.cell_dx.w);
+            }
+            brightest = max(max(r0, g1), max(g2, b0));
+            r = max(r0 - black, 0.0) * scale * shade.x;
+            g = max((g1 + g2) * 0.5 - black, 0.0) * scale * shade.y;
+            b = max(b0 - black, 0.0) * scale * shade.z;
+            cr = r0 >= knee;
+            cg = g1 >= knee || g2 >= knee;
+            cb = b0 >= knee;
+        }
 
         let wb = params.wb_dig.xyz;
         let digital = params.wb_dig.w;
@@ -256,9 +357,6 @@ fn main(
 
         if brightest > knee {
             let clipping = clamp((brightest - knee) / CLIP_RAMP, 0.0, 1.0);
-            let cr = r0 >= knee;
-            let cg = g1 >= knee || g2 >= knee;
-            let cb = b0 >= knee;
             var held = 0.0;
             if !cr { held = max(held, rgb.x); }
             if !cg { held = max(held, rgb.y); }

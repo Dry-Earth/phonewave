@@ -355,6 +355,8 @@ pub struct Camera {
     /// The Bayer order the pipeline (sensor, receiver and video node) was
     /// configured with; the calibration's correction never reaches it.
     pub sensor_bayer: Bayer,
+    /// Quad Bayer: each Bayer site is a 2x2 block of same-colour pixels.
+    pub quad_bayer: bool,
     /// Lens distortion calibration, where the module has one.
     pub distortion: Option<Distortion>,
     /// In 10-bit codes.
@@ -744,6 +746,7 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         height: format.height,
         bayer,
         sensor_bayer: bayer,
+        quad_bayer: false,
         distortion: None,
         black: sensor_profile.black.unwrap_or(BLACK),
         clip: sensor_profile.white.unwrap_or(WHITE),
@@ -807,6 +810,9 @@ fn calibrate(camera: &mut Camera, calibration: &Calibration) {
                 .notes
                 .push(format!("calibration bayer {name}: unknown, ignored")),
         }
+    }
+    if let Some(quad) = calibration.quad_bayer {
+        camera.quad_bayer = quad;
     }
     if let (Some(lens), Some(focus)) = (&mut camera.lens, &calibration.focus) {
         let (min, max) = (*lens.travel.start(), *lens.travel.end());

@@ -55,6 +55,29 @@ fn green(data: &[u8], stride: usize, camera: &Camera) -> (Plane, Vec<bool>) {
     let (width, height) = (camera.width as usize / 2, camera.height as usize / 2);
     let mut plane = Plane::new(width, height);
     let mut clipped = vec![false; width * height];
+    if camera.quad_bayer {
+        // Each 2x2 block is one colour of a Quad Bayer unit; its mean is a
+        // good luminance guide for alignment and clipping.
+        for y in 0..height {
+            let rows = [
+                &data[2 * y * stride..][..stride],
+                &data[(2 * y + 1) * stride..][..stride],
+            ];
+            for x in 0..width {
+                let samples = [
+                    camera.sample(rows[0], 2 * x),
+                    camera.sample(rows[0], 2 * x + 1),
+                    camera.sample(rows[1], 2 * x),
+                    camera.sample(rows[1], 2 * x + 1),
+                ];
+                let at = y * width + x;
+                clipped[at] = samples.iter().any(|&value| value >= camera.clip);
+                plane.data[at] =
+                    (samples[0] + samples[1] + samples[2] + samples[3]) * 0.25 - camera.black;
+            }
+        }
+        return (plane, clipped);
+    }
     let cell = camera.bayer.cell();
     for y in 0..height {
         let rows = [
@@ -265,6 +288,59 @@ fn demosaic(mosaic: &Plane, cell: [(usize, usize); 4]) -> Rgb {
     rgb
 }
 
+/// Remosaics a Quad Bayer full-resolution mosaic: each 2x2 block holds one
+/// colour sample. The block means form an ordinary Bayer mosaic at half
+/// resolution, which is demosaiced for colour; each full-resolution pixel
+/// then keeps the exact sample of its own colour block for detail.
+fn quad_demosaic(mosaic: &Plane, cell: [(usize, usize); 4]) -> Rgb {
+    let (width, height) = (mosaic.width, mosaic.height);
+    let (bw, bh) = (width / 2, height / 2);
+    let mut blocks = Plane::new(bw, bh);
+    for y in 0..bh {
+        for x in 0..bw {
+            let top = 2 * y * width + 2 * x;
+            blocks.data[y * bw + x] = 0.25
+                * (mosaic.data[top]
+                    + mosaic.data[top + 1]
+                    + mosaic.data[top + width]
+                    + mosaic.data[top + width + 1]);
+        }
+    }
+    let low = demosaic(&blocks, cell);
+    drop(blocks);
+    let mut channel_of = [[1usize; 2]; 2];
+    channel_of[cell[0].1][cell[0].0] = 0;
+    channel_of[cell[3].1][cell[3].0] = 2;
+    let mut rgb: Rgb = [
+        Plane::new(width, height),
+        Plane::new(width, height),
+        Plane::new(width, height),
+    ];
+    for y in 0..height {
+        let by = y / 2;
+        let py = by % 2;
+        for x in 0..width {
+            let bx = x / 2;
+            let own = channel_of[py][bx % 2];
+            let at = y * width + x;
+            let low_at = by * bw + bx;
+            let base = [
+                low[0].data[low_at],
+                low[1].data[low_at],
+                low[2].data[low_at],
+            ];
+            for channel in 0..3 {
+                rgb[channel].data[at] = if channel == own {
+                    mosaic.data[at]
+                } else {
+                    base[channel]
+                };
+            }
+        }
+    }
+    rgb
+}
+
 /// Develops the burst into a JPEG written to `out`. `rendering` is the white
 /// balance and matrix of the preview when the shutter was pressed, `base`
 /// its exposure on the sensor (microseconds x analogue gain) and `digital`
@@ -314,10 +390,20 @@ pub fn develop(
         for frame in &group.frames {
             let (frame_green, clip) = green(frame, stride, camera);
             let (dx, dy) = match &reference {
-                Some(reference) => align(
-                    reference,
-                    &pyramid(guide(&frame_green, group.exposure), levels),
-                ),
+                Some(reference) => {
+                    let found = align(
+                        reference,
+                        &pyramid(guide(&frame_green, group.exposure), levels),
+                    );
+                    // A Quad Bayer unit is two cells wide, so a shift by an
+                    // odd number of cells would mix colours in the merged
+                    // mosaic. Keep whole units.
+                    if camera.quad_bayer {
+                        (found.0 & !1, found.1 & !1)
+                    } else {
+                        found
+                    }
+                }
                 None => (0, 0),
             };
             for y in 0..height {
@@ -373,15 +459,24 @@ pub fn develop(
         }
         for x in 0..width {
             let weight = weights[y / 2 * cells_x + x / 2];
+            let channel = if camera.quad_bayer {
+                channel_of[(y / 2) % 2][(x / 2) % 2]
+            } else {
+                channel_of[y % 2][x % 2]
+            };
             let value = &mut numerator.data[y * width + x];
             *value = if weight > 0.0 {
-                *value / weight * shader.at(x / 2)[channel_of[y % 2][x % 2]]
+                *value / weight * shader.at(x / 2)[channel]
             } else {
                 level
             };
         }
     }
-    let rgb = demosaic(&numerator, camera.bayer.cell());
+    let rgb = if camera.quad_bayer {
+        quad_demosaic(&numerator, camera.bayer.cell())
+    } else {
+        demosaic(&numerator, camera.bayer.cell())
+    };
     drop(numerator);
     let merged = started.elapsed();
 

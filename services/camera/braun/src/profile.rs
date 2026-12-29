@@ -60,6 +60,11 @@ pub struct Calibration {
     /// not describe the pixels the module actually outputs: "rggb", "grbg",
     /// "gbrg" or "bggr".
     pub bayer: Option<String>,
+    /// The sensor is a Quad Bayer sensor: every 2x2 Bayer site is a 2x2 block
+    /// of same-colour pixels, so a 4x4 unit holds R, G, G and B blocks. The
+    /// sensor's full-resolution output needs remosaicing instead of the usual
+    /// 2x2 demosaic.
+    pub quad_bayer: Option<bool>,
     pub focus: Option<Focus>,
     pub distortion: Option<Distortion>,
     #[serde(default)]
