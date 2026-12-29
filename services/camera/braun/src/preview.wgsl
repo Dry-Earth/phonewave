@@ -1,4 +1,4 @@
-// Vulkan compute preview ISP for braun: reads raw 10-bit Bayer frames
+﻿// Vulkan compute preview ISP for braun: reads raw 10-bit Bayer frames
 // (Qualcomm packed MIPI RAW10 or MediaTek unpacked 16-bit LE S*14 >> 4),
 // applies lens shading, white balance, digital gain lift, clipped-light
 // highlight rolloff, CCM + look, filmic tone LUT, rotation/mirror, and
@@ -397,7 +397,7 @@ fn main(
         }
 
         var linear = vec3<f32>(dot(params.ccm0.xyz, rgb), dot(params.ccm1.xyz, rgb), dot(params.ccm2.xyz, rgb));
-        if (flags & 8u) != 0u {
+        if (flags & 40u) != 0u {
             linear = apply_huesat(linear);
         }
         let red = tone_lookup(linear.x);
