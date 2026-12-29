@@ -8,8 +8,8 @@
 //! the stock tuning's gain maps.
 
 use crate::camera::{
-    Camera, Colour, HUESAT_HUES, HueSatLut, Pipeline, SHADING_COLUMNS, SHADING_NODES,
-    SHADING_ROWS, place, turned,
+    Camera, Colour, HUESAT3D_CELLS, HUESAT_HUES, HUESAT_SATS, HueSatLut, Pipeline,
+    SHADING_COLUMNS, SHADING_NODES, SHADING_ROWS, place, turned,
 };
 
 /// Linear luminance auto exposure aims the mean at.
@@ -135,7 +135,7 @@ pub fn lift(light: f32, digital: f32) -> f32 {
 
 /// White balance and colour: gains on raw R and B (G is 1) and the matrix
 /// after them, for a light of `light` kelvin shown as `ct` kelvin.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Rendering {
     pub wb: [f32; 3],
     pub ccm: [f32; 9],
@@ -149,15 +149,19 @@ pub struct Rendering {
     pub shading: [[f32; 3]; SHADING_NODES],
     /// Per-hue DNG look for `ct`, when the camera has huesat tables.
     pub huesat: Option<HueSatLut>,
+    /// Full DNG ProfileHueSatMap for `ct`, when the camera has 3D tables.
+    pub huesat3d: Option<Vec<[f32; 3]>>,
 }
 
 impl Rendering {
     pub fn neutral(colour: &Colour) -> Self {
         let ct = SHOWN_CT;
         let huesat = huesat_at(colour, ct);
+        let huesat3d = huesat3d_at(colour, ct);
+        let has_look = huesat.is_some() || huesat3d.is_some();
         Self {
             wb: wb_gain_at(colour, ct).unwrap_or([2.0, 1.0, 1.6]),
-            ccm: if huesat.is_some() {
+            ccm: if has_look {
                 ccm_at(colour, ct, 500.0)
             } else {
                 let (sat, hue) = look_at(colour, ct);
@@ -167,6 +171,7 @@ impl Rendering {
             ct,
             shading: shading_at(colour, ct, 1.0, 500.0),
             huesat,
+            huesat3d,
         }
     }
 }
@@ -507,6 +512,36 @@ fn huesat_at(colour: &Colour, ct: f32) -> Option<HueSatLut> {
     Some(lut)
 }
 
+fn huesat3d_at(colour: &Colour, ct: f32) -> Option<Vec<[f32; 3]>> {
+    let tables = &colour.huesat3d;
+    let first = tables.first()?;
+    if tables.len() == 1 {
+        return Some(first.cells.clone());
+    }
+    let upper = tables
+        .iter()
+        .position(|t| t.ct >= ct)
+        .unwrap_or(tables.len() - 1)
+        .max(1)
+        .min(tables.len() - 1);
+    let lower = upper - 1;
+    let (a, b) = (&tables[lower], &tables[upper]);
+    let t = if (b.ct - a.ct).abs() < 1e-6 {
+        0.0
+    } else {
+        ((1e6 / ct - 1e6 / a.ct) / (1e6 / b.ct - 1e6 / a.ct)).clamp(0.0, 1.0)
+    };
+    let mut out = Vec::with_capacity(HUESAT3D_CELLS);
+    for (ca, cb) in a.cells.iter().zip(&b.cells) {
+        out.push([
+            ca[0] + (cb[0] - ca[0]) * t,
+            ca[1] + (cb[1] - ca[1]) * t,
+            ca[2] + (cb[2] - ca[2]) * t,
+        ]);
+    }
+    Some(out)
+}
+
 /// Hue in turns [0, 1), saturation [0, max], value.
 fn rgb_to_hsv(rgb: [f32; 3]) -> (f32, f32, f32) {
     let [r, g, b] = rgb;
@@ -559,6 +594,46 @@ pub fn apply_huesat(rgb: [f32; 3], lut: &HueSatLut) -> [f32; 3] {
     let ss = a[1] + (b[1] - a[1]) * f;
     let vv = a[2] + (b[2] - a[2]) * f;
     hsv_to_rgb(h + dh / 360.0, (s * ss).max(0.0), (v * vv).max(0.0))
+}
+
+/// Apply a full DNG ProfileHueSatMap (90 hue x 80 sat x 2 value nodes,
+/// trilinear, value -> saturation -> hue order) to linear RGB.
+pub fn apply_huesat3d(rgb: [f32; 3], table: &[[f32; 3]]) -> [f32; 3] {
+    let (h, s, v) = rgb_to_hsv(rgb);
+    if s <= 1e-6 || v <= 1e-9 || table.len() < HUESAT3D_CELLS {
+        return rgb;
+    }
+    let hpos = h * HUESAT_HUES as f32;
+    let h0 = (hpos.floor() as usize) % HUESAT_HUES;
+    let h1 = (h0 + 1) % HUESAT_HUES;
+    let fh = hpos - hpos.floor();
+    let spos = s.clamp(0.0, 1.0) * (HUESAT_SATS - 1) as f32;
+    let s0 = (spos.floor() as usize).min(HUESAT_SATS - 1);
+    let s1 = (s0 + 1).min(HUESAT_SATS - 1);
+    let fs = if s0 == s1 { 0.0 } else { spos - s0 as f32 };
+    let fv = v.clamp(0.0, 1.0);
+    let at = |hi: usize, si: usize, vi: usize| -> [f32; 3] {
+        table[(vi * HUESAT_SATS + si) * HUESAT_HUES + hi]
+    };
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    let v0s0 = mix(at(h0, s0, 0), at(h1, s0, 0), fh);
+    let v0s1 = mix(at(h0, s1, 0), at(h1, s1, 0), fh);
+    let v1s0 = mix(at(h0, s0, 1), at(h1, s0, 1), fh);
+    let v1s1 = mix(at(h0, s1, 1), at(h1, s1, 1), fh);
+    let v0 = mix(v0s0, v0s1, fs);
+    let v1 = mix(v1s0, v1s1, fs);
+    let d = mix(v0, v1, fv);
+    hsv_to_rgb(
+        h + d[0] / 360.0,
+        (s * d[1]).max(0.0),
+        (v * d[2]).max(0.0),
+    )
 }
 
 pub fn look(ccm: [f32; 9], saturation: f32, hue_degrees: f32) -> [f32; 9] {
@@ -1828,7 +1903,8 @@ pub fn balance(stats: &Stats, rendering: &mut Rendering, colour: &Colour, sensit
         }
     }
     rendering.huesat = huesat_at(colour, rendering.ct);
-    if rendering.huesat.is_some() {
+    rendering.huesat3d = huesat3d_at(colour, rendering.ct);
+    if rendering.huesat.is_some() || rendering.huesat3d.is_some() {
         rendering.ccm = ccm_at(colour, rendering.ct, lux);
     } else {
         let (sat, hue) = look_at(colour, rendering.ct);

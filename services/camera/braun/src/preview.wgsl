@@ -38,6 +38,8 @@ struct Params {
 @group(0) @binding(2) var<storage, read_write> stats: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read> tone_lut: array<u32>;
 @group(0) @binding(4) var<uniform> params: Params;
+// Full DNG ProfileHueSatMap (90 hue x 80 sat x 2 val cells, val -> sat -> hue).
+@group(0) @binding(5) var<storage, read> huesat3d: array<vec4<f32>>;
 
 // 16x16 transpose tile (+1 padding column avoids bank conflicts).
 var<workgroup> tile: array<u32, 272>;
@@ -211,16 +213,39 @@ fn hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
     return rgb + vec3<f32>(m);
 }
 
+fn huesat3d_cell(h: u32, s: u32, v: u32) -> vec3<f32> {
+    return huesat3d[(v * 80u + s) * 90u + h].xyz;
+}
+
 fn apply_huesat(rgb: vec3<f32>) -> vec3<f32> {
     let hsv = rgb_to_hsv(rgb);
     if hsv.y <= 1e-6 || hsv.z <= 1e-9 {
         return rgb;
     }
-    let pos = hsv.x * 90.0;
-    let i0 = u32(pos) % 90u;
-    let i1 = (i0 + 1u) % 90u;
-    let f = pos - floor(pos);
-    let d = mix(params.huesat[i0], params.huesat[i1], f);
+    let flags = params.dims2.w;
+    var d: vec3<f32>;
+    if (flags & 32u) != 0u {
+        let hpos = hsv.x * 90.0;
+        let h0 = u32(hpos) % 90u;
+        let h1 = (h0 + 1u) % 90u;
+        let fh = fract(hpos);
+        let spos = clamp(hsv.y, 0.0, 1.0) * 79.0;
+        let s0 = min(u32(spos), 79u);
+        let s1 = min(s0 + 1u, 79u);
+        let fs = select(spos - floor(spos), 0.0, s0 == s1);
+        let fv = clamp(hsv.z, 0.0, 1.0);
+        let a = mix(huesat3d_cell(h0, s0, 0u), huesat3d_cell(h1, s0, 0u), fh);
+        let b = mix(huesat3d_cell(h0, s1, 0u), huesat3d_cell(h1, s1, 0u), fh);
+        let c = mix(huesat3d_cell(h0, s0, 1u), huesat3d_cell(h1, s0, 1u), fh);
+        let e = mix(huesat3d_cell(h0, s1, 1u), huesat3d_cell(h1, s1, 1u), fh);
+        d = mix(mix(a, b, fs), mix(c, e, fs), fv);
+    } else {
+        let pos = hsv.x * 90.0;
+        let i0 = u32(pos) % 90u;
+        let i1 = (i0 + 1u) % 90u;
+        let f = fract(pos);
+        d = mix(params.huesat[i0], params.huesat[i1], f).xyz;
+    }
     return hsv_to_rgb(vec3<f32>(hsv.x + d.x / 360.0, max(hsv.y * d.y, 0.0), max(hsv.z * d.z, 0.0)));
 }
 

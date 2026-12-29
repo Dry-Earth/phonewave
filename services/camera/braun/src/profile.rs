@@ -15,7 +15,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::camera::{Ccm, Colour, Distortion, Finish, GammaCurve, HueSat, HUESAT_HUES, LocusPoint, Look, Role, SHADING_NODES, Shading, WbGain};
+use crate::camera::{Ccm, Colour, Distortion, Finish, GammaCurve, HueSat, HueSat3d, HUESAT3D_CELLS, HUESAT_HUES, LocusPoint, Look, Role, SHADING_NODES, Shading, WbGain};
 
 pub const SENSORS: &str = "/usr/share/braun/sensors";
 pub const CALIBRATION: &str = "/etc/braun";
@@ -79,6 +79,10 @@ pub struct Calibration {
     pub look: Vec<Look>,
     #[serde(default)]
     pub huesat: Vec<HueSatMap>,
+    /// Full DNG ProfileHueSatMap tables (90 hue x 80 sat x 2 value nodes,
+    /// each three floats hue shift/sat scale/val scale, val -> sat -> hue).
+    #[serde(default)]
+    pub huesat3d: Vec<HueSat3dMap>,
     #[serde(default)]
     pub wb: Vec<WbGain>,
     #[serde(default)]
@@ -115,6 +119,14 @@ pub struct HueSatMap {
     pub hue: Vec<f32>,
     pub sat: Vec<f32>,
     pub val: Vec<f32>,
+}
+
+/// Full DNG ProfileHueSatMap at one illuminant.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HueSat3dMap {
+    pub ct: f32,
+    pub values: Vec<f32>,
 }
 
 fn load<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
@@ -246,6 +258,29 @@ impl Calibration {
                 val: h.val.as_slice().try_into().unwrap(),
             })
             .collect();
+        if self.huesat3d.iter().any(|h| {
+            !h.ct.is_finite()
+                || h.ct <= 0.0
+                || h.values.len() != HUESAT3D_CELLS * 3
+                || h.values.iter().any(|v| !v.is_finite())
+        }) {
+            return Err("huesat3d must have finite 90x80x2 hue/sat/val cells".into());
+        }
+        if self.huesat3d.windows(2).any(|w| w[0].ct >= w[1].ct) {
+            return Err("huesat3d temperatures must go warm to cool".into());
+        }
+        let huesat3d: Vec<HueSat3d> = self
+            .huesat3d
+            .iter()
+            .map(|h| HueSat3d {
+                ct: h.ct,
+                cells: h
+                    .values
+                    .chunks_exact(3)
+                    .map(|c| [c[0], c[1], c[2]])
+                    .collect(),
+            })
+            .collect();
         if self
             .wb
             .iter()
@@ -275,6 +310,7 @@ impl Calibration {
             finish,
             looks: self.look.clone(),
             huesats,
+            huesat3d,
             wb: self.wb.clone(),
             gamma: self.gamma.first().map(|g| g.values.clone()),
         })

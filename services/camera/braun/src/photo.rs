@@ -510,7 +510,9 @@ pub fn develop(
                 ]
             };
             if !clipped {
-                if let Some(lut) = &rendering.huesat {
+                if let Some(table) = &rendering.huesat3d {
+                    colour = isp::apply_huesat3d(colour, table);
+                } else if let Some(lut) = &rendering.huesat {
                     colour = isp::apply_huesat(colour, lut);
                 }
             }

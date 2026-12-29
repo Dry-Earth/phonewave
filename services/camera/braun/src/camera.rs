@@ -225,6 +225,22 @@ pub struct Look {
 
 /// Hue divisions of the stock DNG ProfileHueSatMap tables.
 pub const HUESAT_HUES: usize = 90;
+/// Saturation and value divisions of the stock DNG ProfileHueSatMap tables.
+pub const HUESAT_SATS: usize = 80;
+pub const HUESAT_VALS: usize = 2;
+/// Cells of a full DNG ProfileHueSatMap at one illuminant, in val, sat, hue
+/// order (the DNG specification's layout).
+pub const HUESAT3D_CELLS: usize = HUESAT_HUES * HUESAT_SATS * HUESAT_VALS;
+/// Bytes (4 floats each) of the full table uploaded to the GPU.
+pub const HUESAT3D_FLOATS: usize = HUESAT3D_CELLS * 4;
+
+/// Full DNG ProfileHueSatMap at one illuminant: for every (value, saturation,
+/// hue) node, the hue shift in degrees and saturation and value scales.
+#[derive(Clone)]
+pub struct HueSat3d {
+    pub ct: f32,
+    pub cells: Vec<[f32; 3]>,
+}
 
 /// Per-hue summary of the stock DNG ProfileHueSatMap at one illuminant:
 /// hue shift in degrees, saturation scale and value scale for each of the
@@ -269,6 +285,9 @@ pub struct Colour {
     /// Per-hue DNG ProfileHueSatMap summaries by illuminant, warm to cool.
     /// When present they replace the single global `look` matrix.
     pub huesats: Vec<HueSat>,
+    /// Full DNG ProfileHueSatMap tables by illuminant, warm to cool; when
+    /// present they are used instead of the per-hue summary.
+    pub huesat3d: Vec<HueSat3d>,
     /// Stock CTEMPWB gains by CCT; when present, white balance uses these
     /// directly instead of inverting the locus.
     pub wb: Vec<WbGain>,
@@ -291,6 +310,7 @@ impl Colour {
             finish: Vec::new(),
             looks: Vec::new(),
             huesats: Vec::new(),
+            huesat3d: Vec::new(),
             wb: Vec::new(),
             gamma: None,
         }

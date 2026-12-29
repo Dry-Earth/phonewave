@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use ash::vk;
 
-use crate::camera::{Camera, HUESAT_HUES, Pipeline, SHADING_NODES, turned};
+use crate::camera::{Camera, HUESAT3D_CELLS, HUESAT_HUES, Pipeline, SHADING_NODES, turned};
 use crate::isp::{self, CLIP_RAMP, Rendering, Stats, Tone, ZONES_X, ZONES_Y};
 
 const SHADER_WGSL: &str = include_str!("preview.wgsl");
@@ -212,6 +212,11 @@ impl Gpu {
                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::COMPUTE),
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(5)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE),
             ];
             let dsl_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
             // SAFETY: valid descriptor set layout info.
@@ -336,6 +341,14 @@ impl Gpu {
             vk::BufferUsageFlags::UNIFORM_BUFFER,
             true,
         )?;
+        let huesat3d_bytes = (HUESAT3D_CELLS * 4 * size_of::<f32>()) as vk::DeviceSize;
+        let huesat3d_buf = MappedBuffer::create(
+            &self.device,
+            &self.memory_properties,
+            huesat3d_bytes,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            true,
+        )?;
 
         let raw_source = self.try_import_dmabufs(dmabufs).unwrap_or_else(|reason| {
             if self.external_memory_fd.is_some() {
@@ -372,7 +385,7 @@ impl Gpu {
         let pool_sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(set_count * 4),
+                .descriptor_count(set_count * 5),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::UNIFORM_BUFFER)
                 .descriptor_count(set_count),
@@ -418,6 +431,10 @@ impl Gpu {
                 .buffer(params_buf.buffer)
                 .offset(0)
                 .range(params_buf.size)];
+            let huesat3d_info = [vk::DescriptorBufferInfo::default()
+                .buffer(huesat3d_buf.buffer)
+                .offset(0)
+                .range(huesat3d_buf.size)];
             let writes = [
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
@@ -444,6 +461,11 @@ impl Gpu {
                     .dst_binding(4)
                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                     .buffer_info(&params_info),
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(5)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(&huesat3d_info),
             ];
             // SAFETY: all referenced buffers and descriptor set are live.
             unsafe { self.device.update_descriptor_sets(&writes, &[]) };
@@ -488,6 +510,7 @@ impl Gpu {
             out_buf,
             stats_buf,
             params_buf,
+            huesat3d_buf,
             descriptor_pool,
             descriptor_sets,
             command_pool,
@@ -840,6 +863,7 @@ pub struct GpuSession {
     out_buf: MappedBuffer,
     stats_buf: MappedBuffer,
     params_buf: MappedBuffer,
+    huesat3d_buf: MappedBuffer,
     descriptor_pool: vk::DescriptorPool,
     descriptor_sets: Vec<vk::DescriptorSet>,
     command_pool: vk::CommandPool,
@@ -879,12 +903,14 @@ impl GpuSession {
         let knee = clip - CLIP_RAMP;
         let has_shading = !camera.colour.shading.is_empty();
         let has_huesat = rendering.huesat.is_some();
+        let has_huesat3d = rendering.huesat3d.is_some();
         let is_mtk = matches!(camera.pipeline, Pipeline::MtkSeninf { .. });
         let flags = u32::from(camera.mirror)
             | (u32::from(is_mtk) << 1)
             | (u32::from(has_shading) << 2)
             | (u32::from(has_huesat) << 3)
-            | (u32::from(camera.quad_bayer) << 4);
+            | (u32::from(camera.quad_bayer) << 4)
+            | (u32::from(has_huesat3d) << 5);
 
         let mut shading = [[1.0f32; 4]; SHADING_NODES];
         if has_shading {
@@ -943,6 +969,20 @@ impl GpuSession {
             );
         }
         self.params_buf.flush(&self.gpu.device)?;
+
+        if let Some(table) = &rendering.huesat3d {
+            // SAFETY: huesat3d_buf is mapped for HUESAT3D_CELLS vec4<f32>.
+            let dst = unsafe {
+                std::slice::from_raw_parts_mut(
+                    self.huesat3d_buf.ptr.cast::<[f32; 4]>(),
+                    HUESAT3D_CELLS,
+                )
+            };
+            for (out, cell) in dst.iter_mut().zip(table.iter()) {
+                *out = [cell[0], cell[1], cell[2], 0.0];
+            }
+            self.huesat3d_buf.flush(&self.gpu.device)?;
+        }
 
         // SAFETY: stats_buf is mapped for STATS_U32S * 4 bytes.
         unsafe {
@@ -1115,6 +1155,9 @@ impl Drop for GpuSession {
             device.unmap_memory(self.params_buf.memory);
             device.destroy_buffer(self.params_buf.buffer, None);
             device.free_memory(self.params_buf.memory, None);
+            device.unmap_memory(self.huesat3d_buf.memory);
+            device.destroy_buffer(self.huesat3d_buf.buffer, None);
+            device.free_memory(self.huesat3d_buf.memory, None);
         }
     }
 }

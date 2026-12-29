@@ -864,7 +864,7 @@ impl Session {
         let camera = device.camera.clone();
         let stride = device.stride();
         let socket = self.socket.clone();
-        let rendering = *rendering;
+        let rendering = rendering.clone();
         let base = exposure.on_sensor(&camera);
         let sensitivity = (exposure.gain * exposure.digital).max(1.0);
         let zoom = self.zoom;
