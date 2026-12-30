@@ -1,0 +1,13 @@
+[Unit]
+Description=Hummer AA590 always-on display ambient brightness
+After=local-fs.target steinerd.service
+ConditionPathExists=/sys/module/panel_oneplus_hummer_aa590/parameters/ambient_lux
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/modules/%v/libexec/hummer-aod-brightness
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
