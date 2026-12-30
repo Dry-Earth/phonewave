@@ -1,0 +1,5 @@
+{
+  "output": "DSI-1",
+  "switch": "/sys/module/panel_oneplus_hummer_aa590/parameters/ambient",
+  "brightness": 400
+}
