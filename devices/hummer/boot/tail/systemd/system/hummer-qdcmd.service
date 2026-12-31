@@ -5,6 +5,7 @@ ConditionPathExists=/sys/module/panel_oneplus_hummer_aa590/parameters/ambient
 
 [Service]
 Type=simple
+ExecStartPre=/bin/ln -sf /usr/lib/modules/%v/libexec/hummer-qdcmd /usr/local/bin/hummer-qdcmd
 ExecStart=/usr/lib/modules/%v/libexec/hummer-qdcmd daemon
 Restart=on-failure
 RestartSec=5
