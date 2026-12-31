@@ -13,7 +13,7 @@ import time
 
 STATE_DIR = "/var/lib/hummer-qdcmd"
 STATE_FILE = os.path.join(STATE_DIR, "mode")
-DEFAULT_MODE = "standard-srgb"
+DEFAULT_MODE = "off"
 DENIALCTL = "/usr/bin/denialctl"
 SOCKET_CANDIDATES = [
     "/run/user/1000/denial/control.sock",
