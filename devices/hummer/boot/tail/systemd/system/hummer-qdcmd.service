@@ -1,0 +1,13 @@
+[Unit]
+Description=Hummer QDCM color calibration daemon
+After=local-fs.target denial.service
+ConditionPathExists=/sys/module/panel_oneplus_hummer_aa590/parameters/ambient
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/modules/%v/libexec/hummer-qdcmd daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
