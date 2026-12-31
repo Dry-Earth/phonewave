@@ -51,12 +51,14 @@ const REFOCUS_COOLDOWN: u32 = 30;
 const PDAF_SLOPE: f32 = 7.6e-5;
 /// Stop correcting once the phase shift is this small (~10 DAC steps).
 const PDAF_DEADBAND: f32 = 0.0008;
-/// Largest lens move in one correction.
-const PDAF_MAX_STEP: i32 = 200;
-/// Frames to let the sensor pipeline settle after a lens move.
-const PDAF_SETTLE_FRAMES: u32 = 2;
+/// Largest lens move in one correction.  The phase slope is calibrated, so a
+/// large first move is safe and removes whole frames from a refocus.
+const PDAF_MAX_STEP: i32 = 400;
+/// Frames to let the sensor pipeline settle after a lens move.  One skipped
+/// frame means the next frame used for phase was exposed after the move.
+const PDAF_SETTLE_FRAMES: u32 = 1;
 /// Corrections before settling for the current position.
-const PDAF_MAX_STEPS: u32 = 10;
+const PDAF_MAX_STEPS: u32 = 8;
 /// Preview slots: one being written, one with the client, one spare.
 const SLOTS: usize = 3;
 
@@ -335,9 +337,10 @@ impl Session {
             Some((width, height)) if base.width != width || base.height != height => {
                 Arc::new(base.at_size(width, height).map_err(|error| format!("{}: {error}", base.name))?)
             }
-            _ => base,
+            _ => base.clone(),
         };
-        let failed = |error: std::io::Error| format!("{}: {error}", camera.name);
+        let camera_name = base.name.clone();
+        let failed = |error: std::io::Error| format!("{camera_name}: {error}");
         let gpu = gpu();
         let gpu_dmabuf = gpu.as_ref().is_some_and(|gpu| gpu.supports_dmabuf());
         let mut device = Device::open(camera.clone(), gpu_dmabuf).map_err(failed)?;
@@ -410,8 +413,83 @@ impl Session {
         let mut pda_steps = 0u32;
         let mut pda_wait = 0u32;
         let mut pda_missing = 0u32;
+        let mut pda_last_shift = 0.0f32;
+        let mut pda_gain = 1.0f32;
+        let mut pda_measured = false;
         // A photo that is waiting for the lens sweep to finish.
         let mut pending_shot: Option<(u32, Option<(u32, u32)>, Vec<OwnedFd>)> = None;
+
+        // Take a photo from the live preview.  When the main camera is in a
+        // fast binned preview mode, temporarily switch the sensor to its
+        // maximum still mode for the shutter (50MP 8192x6144) and then return
+        // to the binned preview.  The lens focus and preview exposure carry
+        // over, so autofocus stays quick while every saved photo keeps the
+        // sensor's maximum resolution and pixel count.
+        macro_rules! shoot_now {
+            ($shot:expr, $size:expr, $fds:expr) => {{
+                let shot = $shot;
+                let size = $size;
+                let fds = $fds;
+                let max_size = default_size(&base)
+                    .filter(|&(w, h)| w > camera.width || h > camera.height)
+                    .filter(|_| camera.width <= 4096 && recorder.is_none());
+                if let Some((max_w, max_h)) = max_size {
+                    gpu_session = None;
+                    drop(device);
+                    let high_camera = Arc::new(
+                        base.at_size(max_w, max_h)
+                            .map_err(|error| format!("{}: {error}", base.name))?,
+                    );
+                    let mut high_device = Device::open(high_camera, false).map_err(failed)?;
+                    high_device.focus(focus).map_err(failed)?;
+                    high_device.set_pda_roi(af_roi.0, af_roi.1);
+                    high_device
+                        .expose(exposure.lines, exposure.gain)
+                        .map_err(failed)?;
+                    self.shoot(shot, size, fds, &mut high_device, exposure, &rendering)
+                        .map_err(failed)?;
+                    drop(high_device);
+                    device = Device::open(camera.clone(), gpu_dmabuf).map_err(failed)?;
+                    device
+                        .expose(exposure.lines, exposure.gain)
+                        .map_err(failed)?;
+                    device.focus(focus).map_err(failed)?;
+                    device.set_pda_roi(af_roi.0, af_roi.1);
+                    gpu_session = gpu.as_ref().and_then(|gpu| {
+                        match gpu.open_session(
+                            &camera,
+                            &tone,
+                            device.stride(),
+                            &device.dmabufs(),
+                            device.max_frame_bytes(),
+                        ) {
+                            Ok(session) => Some(session),
+                            Err(error) => {
+                                eprintln!(
+                                    "braun: {}: GPU session failed after full-resolution photo ({error}); using CPU",
+                                    camera.id
+                                );
+                                None
+                            }
+                        }
+                    });
+                    since_exposure = 0;
+                    exposure_stable = 0;
+                    eprintln!(
+                        "braun: {}: captured {max_w}x{max_h} maximum-resolution photo, back to {}x{} preview",
+                        camera.id, camera.width, camera.height
+                    );
+                } else {
+                    self.shoot(shot, size, fds, &mut device, exposure, &rendering)
+                        .map_err(failed)?;
+                    device
+                        .expose(exposure.lines, exposure.gain)
+                        .map_err(failed)?;
+                    since_exposure = 0;
+                    exposure_stable = 0;
+                }
+            }};
+        }
         loop {
             if WANTED.load(Ordering::SeqCst) != self.id {
                 tell(
@@ -536,6 +614,9 @@ impl Session {
                                 pda_steps = 0;
                                 pda_wait = 0;
                                 pda_missing = 0;
+                                pda_last_shift = 0.0;
+                                pda_gain = 1.0;
+                                pda_measured = false;
                             } else {
                                 sweep = Some(Sweep::coarse(x, y, lens));
                                 pda_done = true;
@@ -572,14 +653,9 @@ impl Session {
                         } else if let Some(lens) = &camera.lens {
                             if pda_enabled && pda_done && sweep.is_none() {
                                 // The phase loop already focused the lens;
-                                // take the photo at that position.
-                                self.shoot(shot, size, fds, &mut device, exposure, &rendering)
-                                    .map_err(failed)?;
-                                device
-                                    .expose(exposure.lines, exposure.gain)
-                                    .map_err(failed)?;
-                                since_exposure = 0;
-                                exposure_stable = 0;
+                                // take the photo at that position (at full
+                                // sensor resolution even from binned preview).
+                                shoot_now!(shot, size, fds);
                             } else {
                                 // Wait for an active sweep, or make a fresh one
                                 // at the last focus point, before the lens is used.
@@ -593,14 +669,7 @@ impl Session {
                                 pending_shot = Some((shot, size, fds));
                             }
                         } else {
-                            self.shoot(shot, size, fds, &mut device, exposure, &rendering)
-                                .map_err(failed)?;
-                            // Back to the preview's exposure.
-                            device
-                                .expose(exposure.lines, exposure.gain)
-                                .map_err(failed)?;
-                            since_exposure = 0;
-                            exposure_stable = 0;
+                            shoot_now!(shot, size, fds);
                         }
                     }
                 }
@@ -710,11 +779,21 @@ impl Session {
                     let pixel_scale = (camera.width as f32 / 4096.0).max(1.0);
                     let slope = PDAF_SLOPE * pixel_scale;
                     let deadband = PDAF_DEADBAND * pixel_scale;
-                    let delta = (-shift / slope).round() as i32;
+                    // Full Newton steps converge in one move far from focus.
+                    // If a step overshoots (the phase changes sign), damp the
+                    // following steps so the lens settles without hunting.
+                    if pda_measured && shift * pda_last_shift < 0.0 {
+                        pda_gain = (pda_gain * 0.5).max(0.35);
+                    } else if pda_measured && shift.abs() < pda_last_shift.abs() {
+                        pda_gain = (pda_gain * 1.15).min(1.0);
+                    }
+                    pda_last_shift = shift;
+                    pda_measured = true;
+                    let delta = ((-shift / slope) * pda_gain).round() as i32;
                     let sharpness = isp::sharpness_slice(bgra, pw, ph, af_roi.0, af_roi.1);
                     eprintln!(
-                        "braun: {}: pdaf shift {:+.4} px at focus {} (delta {}), sharpness {:.2}",
-                        camera.id, shift, focus, delta, sharpness
+                        "braun: {}: pdaf shift {:+.4} px at focus {} (delta {}, gain {:.2}), sharpness {:.2}",
+                        camera.id, shift, focus, delta, pda_gain, sharpness
                     );
                     if shift.abs() <= deadband || pda_steps >= PDAF_MAX_STEPS {
                         pda_done = true;
@@ -730,13 +809,7 @@ impl Session {
                         // the sweep finished, so a PDAF lock with a waiting
                         // shot would otherwise sit forever.
                         if let Some((shot, size, fds)) = pending_shot.take() {
-                            self.shoot(shot, size, fds, &mut device, exposure, &rendering)
-                                .map_err(failed)?;
-                            device
-                                .expose(exposure.lines, exposure.gain)
-                                .map_err(failed)?;
-                            since_exposure = 0;
-                            exposure_stable = 0;
+                            shoot_now!(shot, size, fds);
                         }
                     } else {
                         let move_by = delta.clamp(-PDAF_MAX_STEP, PDAF_MAX_STEP);
@@ -777,14 +850,7 @@ impl Session {
                 af_cooldown = REFOCUS_COOLDOWN;
                 af_low = 0;
                 if let Some((shot, size, fds)) = pending_shot.take() {
-                    self.shoot(shot, size, fds, &mut device, exposure, &rendering)
-                        .map_err(failed)?;
-                    // Back to the preview's exposure.
-                    device
-                        .expose(exposure.lines, exposure.gain)
-                        .map_err(failed)?;
-                    since_exposure = 0;
-                    exposure_stable = 0;
+                    shoot_now!(shot, size, fds);
                 }
             }
             if sweep.is_none()
@@ -805,6 +871,9 @@ impl Session {
                                 pda_steps = 0;
                                 pda_wait = 0;
                                 pda_missing = 0;
+                                pda_last_shift = 0.0;
+                                pda_gain = 1.0;
+                                pda_measured = false;
                             } else {
                                 sweep = camera
                                     .lens
