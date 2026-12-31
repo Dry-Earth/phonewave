@@ -155,13 +155,7 @@ fn find(id: &str) -> Option<Arc<Camera>> {
 /// binned/cropped mode.  IMX906 50MP 8192x6144, IMX471 16MP 4608x3456,
 /// IMX355 3280x2464, OV02B10 1600x1200.
 fn max_size(camera: &Camera) -> Option<(u32, u32)> {
-    match camera.model.as_str() {
-        "imx906" => Some((8192, 6144)),
-        "imx471" => Some((4608, 3456)),
-        "imx355" => Some((3280, 2464)),
-        "ov02b10" => Some((1600, 1200)),
-        _ => None,
-    }
+    camera::max_mode(&camera.model)
 }
 
 /// The sensor mode a camera opens in for live preview when the client does

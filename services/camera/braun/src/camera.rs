@@ -16,6 +16,19 @@ use crate::v4l2::{self, cid};
 /// little under full scale.
 const BLACK: f32 = 64.0;
 const WHITE: f32 = 1000.0;
+
+/// The largest still sensor mode braun knows for a model. Probing resets the
+/// sensor to this mode first, so a braun restart cannot inherit a binned
+/// preview mode selected by the previous process.
+pub fn max_mode(model: &str) -> Option<(u32, u32)> {
+    match model {
+        "imx906" => Some((8192, 6144)),
+        "imx471" => Some((4608, 3456)),
+        "imx355" => Some((3280, 2464)),
+        "ov02b10" => Some((1600, 1200)),
+        _ => None,
+    }
+}
 /// Auto exposure uses at most this much analogue gain.
 const MAX_ANALOGUE: f32 = 16.0;
 /// The graphs braun can route: Qualcomm CAMSS and MediaTek ISP 6s SENINF+CAMSV.
@@ -514,10 +527,13 @@ impl Camera {
         camera.height = format.height;
         // A Quad Bayer sensor's binned modes have the sensor combine each
         // 2x2 same-colour block already, so only its full-resolution mode
-        // needs the Quad Bayer remosaic.
+        // needs the Quad Bayer remosaic. Compare against the model's native
+        // full mode rather than the camera's current (possibly preview) mode.
+        let full = max_mode(&self.model);
         camera.quad_bayer = self.quad_bayer
-            && format.width == self.width
-            && format.height == self.height;
+            && full.is_some_and(|(width, height)| {
+                format.width == width && format.height == height
+            });
         camera.line_us = line_us;
         camera.min_lines = exposure.min.max(1) as u32;
         camera.max_lines = max_lines;
@@ -619,9 +635,26 @@ fn error(what: &'static str) -> impl Fn(std::io::Error) -> String {
 fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String> {
     let node = entity.node.as_deref().ok_or("no device node")?;
     let sensor = v4l2::open(node).map_err(error("opening"))?;
-    let format = v4l2::subdev_format(&sensor, 0).map_err(error("format"))?;
+    let mut format = v4l2::subdev_format(&sensor, 0).map_err(error("format"))?;
     let bayer = Bayer::from_code(format.code)
         .ok_or_else(|| format!("format 0x{:04x} is not 10-bit Bayer", format.code))?;
+    let model = entity
+        .name
+        .split(' ')
+        .next()
+        .unwrap_or(&entity.name)
+        .to_string();
+    // The sensor's active subdev format survives between processes, so a
+    // binned preview mode from the previous braun process would otherwise be
+    // mistaken for the camera's native maximum mode. Reset to the largest
+    // still mode before reading any control ranges.
+    if let Some((width, height)) = max_mode(&model)
+        && (format.width != width || format.height != height)
+    {
+        v4l2::set_subdev_format(&sensor, 0, width, height, bayer.mbus_code())
+            .map_err(error("setting full still mode"))?;
+        format = v4l2::subdev_format(&sensor, 0).map_err(error("format"))?;
+    }
     let exposure = v4l2::range(&sensor, cid::EXPOSURE).map_err(error("exposure"))?;
     let hblank = v4l2::value(&sensor, cid::HBLANK).map_err(error("horizontal blanking"))?;
     let pixel_rate = v4l2::value(&sensor, cid::PIXEL_RATE).map_err(error("pixel rate"))?;
@@ -643,12 +676,6 @@ fn probe(graph: &Graph, media: &Path, entity: &Entity) -> Result<Camera, String>
         0
     });
 
-    let model = entity
-        .name
-        .split(' ')
-        .next()
-        .unwrap_or(&entity.name)
-        .to_string();
     let sensor_profile = match profile::sensor(&model) {
         Ok(Some(found)) => found,
         Ok(None) => {
