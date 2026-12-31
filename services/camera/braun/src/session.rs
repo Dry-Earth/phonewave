@@ -54,9 +54,10 @@ const PDAF_DEADBAND: f32 = 0.0008;
 /// Largest lens move in one correction.  The phase slope is calibrated, so a
 /// large first move is safe and removes whole frames from a refocus.
 const PDAF_MAX_STEP: i32 = 400;
-/// Frames to let the sensor pipeline settle after a lens move.  One skipped
-/// frame means the next frame used for phase was exposed after the move.
-const PDAF_SETTLE_FRAMES: u32 = 1;
+/// Frames to let the VCM and sensor pipeline settle after a lens move.  Two
+/// skipped frames keep the phase measurement on the new lens position; one
+/// skipped frame made large moves lag and take extra corrections.
+const PDAF_SETTLE_FRAMES: u32 = 2;
 /// Corrections before settling for the current position.
 const PDAF_MAX_STEPS: u32 = 8;
 /// Preview slots: one being written, one with the client, one spare.
