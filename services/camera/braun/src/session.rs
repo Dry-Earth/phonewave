@@ -491,6 +491,7 @@ impl Session {
             }};
         }
         loop {
+            let mut shoot_pending = false;
             if WANTED.load(Ordering::SeqCst) != self.id {
                 tell(
                     &self.socket,
@@ -804,13 +805,9 @@ impl Session {
                             "braun: {}: pdaf focus {} (shift {:+.4}, sharpness {:.2})",
                             camera.id, focus, shift, af_best
                         );
-                        // A photo waiting for the PDAF lock can now go; the
-                        // old contrast path only resolved pending shots when
-                        // the sweep finished, so a PDAF lock with a waiting
-                        // shot would otherwise sit forever.
-                        if let Some((shot, size, fds)) = pending_shot.take() {
-                            shoot_now!(shot, size, fds);
-                        }
+                        // A photo waiting for the PDAF lock goes once the
+                        // preview buffers for this frame are released below.
+                        shoot_pending = pending_shot.is_some();
                     } else {
                         let move_by = delta.clamp(-PDAF_MAX_STEP, PDAF_MAX_STEP);
                         let target = (focus as i64 + move_by as i64)
@@ -849,9 +846,7 @@ impl Session {
                 af_best = best;
                 af_cooldown = REFOCUS_COOLDOWN;
                 af_low = 0;
-                if let Some((shot, size, fds)) = pending_shot.take() {
-                    shoot_now!(shot, size, fds);
-                }
+                shoot_pending = pending_shot.is_some();
             }
             if sweep.is_none()
                 && pending_shot.is_none()
@@ -901,6 +896,11 @@ impl Session {
                 };
                 if proto::send(self.socket.as_fd(), &frame.encode(), &[]).is_err() {
                     return Ok(Stop::Gone);
+                }
+            }
+            if shoot_pending {
+                if let Some((shot, size, fds)) = pending_shot.take() {
+                    shoot_now!(shot, size, fds);
                 }
             }
         }
