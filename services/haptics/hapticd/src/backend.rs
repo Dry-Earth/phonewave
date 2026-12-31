@@ -404,8 +404,8 @@ impl Backend for Evdev {
         let mut effect: libc::ff_effect = unsafe { std::mem::zeroed() };
         effect.type_ = FF_PERIODIC;
         effect.id = self.waveform_id;
-        let (mut index_data, mut pcm_data) = match waveform {
-            StoredWaveform::Index { index, .. } => (Some(*index as i16), Vec::new()),
+        let (mut index_data, mut pcm_data, is_index) = match waveform {
+            StoredWaveform::Index { index, .. } => (*index as i16, Vec::new(), true),
             StoredWaveform::Pcm {
                 samples,
                 rate_code,
@@ -419,21 +419,21 @@ impl Backend for Evdev {
                     let scaled = (f64::from(s) * intensity).round().clamp(-128.0, 127.0) as i8;
                     data.push(i16::from(scaled));
                 }
-                (None, data)
+                (0, data, false)
             }
         };
-        let (magnitude, custom_len, custom_data) = if let Some(_) = index_data {
+        let (magnitude, custom_len, custom_data) = if is_index {
             // Built-in wavetable index: one s16 custom_data value, periodic
             // magnitude is the intensity.
             (
                 (intensity * f64::from(i16::MAX)).round() as i16,
-                1u16,
+                1u32,
                 &mut index_data as *mut i16,
             )
         } else {
             // Raw qcom-spmi-haptics FIFO stream. The kernel ignores the
             // periodic magnitude here; intensity was applied to the samples.
-            (0, pcm_data.len() as u16, pcm_data.as_mut_ptr())
+            (0, pcm_data.len() as u32, pcm_data.as_mut_ptr())
         };
         // SAFETY: zeroed ff_effect is valid; the selected union is filled
         // below and custom_data points at a live buffer through the upload.
