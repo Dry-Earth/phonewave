@@ -1,4 +1,4 @@
-﻿// Vulkan compute preview ISP for braun: reads raw 10-bit Bayer frames
+// Vulkan compute preview ISP for braun: reads raw 10-bit Bayer frames
 // (Qualcomm packed MIPI RAW10 or MediaTek unpacked 16-bit LE S*14 >> 4),
 // applies lens shading, white balance, digital gain lift, clipped-light
 // highlight rolloff, CCM + look, filmic tone LUT, rotation/mirror, and
