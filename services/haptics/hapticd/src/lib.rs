@@ -4,6 +4,7 @@ pub mod service;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use zbus::zvariant::Type;
 
 pub const BUS_NAME: &str = "org.hapticd";
@@ -15,33 +16,71 @@ pub const MAX_STEPS: usize = 64;
 /// Milliseconds and relative amplitude. Zero amplitude is a pause.
 pub type Step = (u32, f64);
 
-/// A named effect the actuator stores itself: its wavetable index and the
-/// share of the requested intensity it plays at.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Where a named stored waveform comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WaveformSource {
+    /// A wavetable index built into an actuator (for example CS40L25A).
+    Index(u16),
+    /// A raw signed 8-bit PCM file, streamed through FF_CUSTOM (e.g. HAP530).
+    File(PathBuf),
+}
+
+/// A named effect the actuator stores itself and the share of the requested
+/// intensity it plays at.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Waveform {
-    pub index: u16,
+    pub source: WaveformSource,
     pub scale: f64,
 }
 
-/// Effect names to waveforms, from `name=index[@scale]` words, as in
-/// `click=2@0.7 heavy-click=2 texture-tick=9@0.5`.
+/// How raw PCM waveform files are interpreted for this device.
+#[derive(Clone, Debug, Default)]
+pub struct WaveformConfig {
+    /// Directory for relative effect filenames.
+    pub dir: Option<PathBuf>,
+    /// PCM sample rate in Hz (8000/16000/24000/32000/44100/48000).
+    pub rate_hz: Option<u32>,
+    /// FIFO peak voltage in mV; 0 lets the driver use its device default.
+    pub vmax_mv: u16,
+}
+
+/// Effect names to waveforms, from `name=index[@scale]` or
+/// `name=file[@scale]` words, as in
+/// `click=2@0.7 heavy-click=2 texture-tick=9@0.5` or
+/// `click=click.s8@0.7`.
 pub fn parse_effects(text: &str) -> Result<BTreeMap<String, Waveform>, String> {
     let mut effects = BTreeMap::new();
     for word in text.split_whitespace() {
-        let error = || format!("effect {word:?}: expected name=index[@scale]");
+        let error = || format!("effect {word:?}: expected name=index|file[@scale]");
         let (name, value) = word.split_once('=').ok_or_else(error)?;
-        let (index, scale) = value.split_once('@').unwrap_or((value, "1"));
-        let index: u16 = index.parse().map_err(|_| error())?;
+        let (source, scale) = value.split_once('@').unwrap_or((value, "1"));
         let scale: f64 = scale.parse().map_err(|_| error())?;
+        let source = match source.parse::<u16>() {
+            Ok(index) => {
+                if index == 0 || index > i16::MAX as u16 {
+                    return Err(error());
+                }
+                WaveformSource::Index(index)
+            }
+            Err(_) => {
+                // A non-numeric source is a PCM file path; require a slash or
+                // a dot so a typo like `click=x` is still rejected.
+                if source.is_empty()
+                    || source.contains('\0')
+                    || !(source.contains('/') || source.contains('.'))
+                {
+                    return Err(error());
+                }
+                WaveformSource::File(PathBuf::from(source))
+            }
+        };
         if name.is_empty()
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            || index == 0
-            || index > i16::MAX as u16
             || !(scale > 0.0 && scale <= 1.0)
             || effects
-                .insert(name.to_owned(), Waveform { index, scale })
+                .insert(name.to_owned(), Waveform { source, scale })
                 .is_some()
         {
             return Err(error());
@@ -77,6 +116,15 @@ pub struct Config {
     /// device ID (for ERM motors that need a spin-up floor).
     #[serde(default)]
     pub min_duration_ms: BTreeMap<String, u32>,
+    /// Directory for relative raw PCM effect filenames in `effects`.
+    #[serde(default)]
+    pub waveform_dir: Option<PathBuf>,
+    /// Sample rate of raw PCM effect files in Hz.
+    #[serde(default)]
+    pub waveform_rate_hz: Option<u32>,
+    /// FIFO peak voltage in mV for raw PCM effects; 0 uses the device default.
+    #[serde(default)]
+    pub waveform_vmax_mv: u16,
 }
 
 impl Config {
@@ -108,6 +156,14 @@ impl Config {
             }
         }
         serde_json::from_value(serde_json::Value::Object(config)).map_err(|e| e.to_string())
+    }
+
+    pub fn waveform_config(&self) -> WaveformConfig {
+        WaveformConfig {
+            dir: self.waveform_dir.clone(),
+            rate_hz: self.waveform_rate_hz,
+            vmax_mv: self.waveform_vmax_mv,
+        }
     }
 }
 
@@ -174,18 +230,33 @@ mod tests {
         assert_eq!(
             effects["click"],
             Waveform {
-                index: 2,
+                source: WaveformSource::Index(2),
                 scale: 0.7
             }
         );
         assert_eq!(
             effects["heavy-click"],
             Waveform {
-                index: 2,
+                source: WaveformSource::Index(2),
                 scale: 1.0
             }
         );
         assert_eq!(effects.len(), 3);
+        let pcm = parse_effects("tick=tick.s8@0.6 heavy=/opt/effects/heavy.s8").unwrap();
+        assert_eq!(
+            pcm["tick"],
+            Waveform {
+                source: WaveformSource::File(PathBuf::from("tick.s8")),
+                scale: 0.6
+            }
+        );
+        assert_eq!(
+            pcm["heavy"],
+            Waveform {
+                source: WaveformSource::File(PathBuf::from("/opt/effects/heavy.s8")),
+                scale: 1.0
+            }
+        );
         assert!(parse_effects("").unwrap().is_empty());
         for bad in [
             "click",
@@ -205,7 +276,7 @@ mod tests {
     }
     #[test]
     fn administrator_settings_override_the_hardware_description() {
-        let hardware = r#"{"default_device":"a","effects":{"builtin":"click=2","b":"tick=9"}}"#;
+        let hardware = r#"{"default_device":"a","effects":{"builtin":"click=2","b":"tick=9"},"waveform_rate_hz":24000}"#;
         let admin = r#"{"default_device":"builtin","effects":{"b":"thud=4"}}"#;
         let config = Config::merged(Some(hardware), Some(admin)).unwrap();
         assert_eq!(config.default_device, "builtin");

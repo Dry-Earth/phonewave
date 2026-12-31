@@ -1,4 +1,4 @@
-use crate::{Config, DeviceConfig, DeviceInfo, Waveform, parse_effects};
+use crate::{Config, DeviceConfig, DeviceInfo, Waveform, WaveformConfig, WaveformSource, parse_effects};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -7,10 +7,96 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A stored effect resolved for playback on this device.
+#[derive(Clone, Debug)]
+pub enum StoredWaveform {
+    /// Actuator wavetable index (one s16 custom_data value).
+    Index { index: u16, scale: f64 },
+    /// Raw signed 8-bit PCM streamed through the qcom-spmi-haptics FF_CUSTOM
+    /// FIFO: custom_data = [rate_code, vmax_mv, samples...].
+    Pcm {
+        samples: Vec<i8>,
+        rate_code: u8,
+        vmax_mv: u16,
+        scale: f64,
+    },
+}
+
+impl StoredWaveform {
+    pub fn scale(&self) -> f64 {
+        match self {
+            Self::Index { scale, .. } | Self::Pcm { scale, .. } => *scale,
+        }
+    }
+}
+
+/// Max samples accepted by qcom-spmi-haptics (CUSTOM_DATA_MAX_LEN).
+const PCM_MAX_SAMPLES: usize = 48 * 1024;
+
+fn rate_code(hz: u32) -> Option<u8> {
+    match hz {
+        8000 => Some(8),
+        16000 => Some(9),
+        24000 => Some(10),
+        32000 => Some(11),
+        44100 => Some(12),
+        48000 => Some(13),
+        _ => None,
+    }
+}
+
+fn resolve_effects(
+    parsed: BTreeMap<String, Waveform>,
+    config: &WaveformConfig,
+) -> io::Result<BTreeMap<String, StoredWaveform>> {
+    let mut effects = BTreeMap::new();
+    for (name, waveform) in parsed {
+        let stored = match waveform.source {
+            WaveformSource::Index(index) => StoredWaveform::Index {
+                index,
+                scale: waveform.scale,
+            },
+            WaveformSource::File(path) => {
+                let path = if path.is_absolute() {
+                    path
+                } else if let Some(dir) = &config.dir {
+                    dir.join(path)
+                } else {
+                    return Err(io::Error::other(format!(
+                        "effect {name}: relative waveform file without waveform_dir"
+                    )));
+                };
+                let bytes = fs::read(&path).map_err(|error| {
+                    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+                })?;
+                if bytes.is_empty() || bytes.len() > PCM_MAX_SAMPLES {
+                    return Err(io::Error::other(format!(
+                        "effect {name}: {} bytes of PCM, expected 1..={PCM_MAX_SAMPLES}",
+                        bytes.len()
+                    )));
+                }
+                let rate_code = config.rate_hz.and_then(rate_code).ok_or_else(|| {
+                    io::Error::other(format!(
+                        "effect {name}: waveform_rate_hz must be one of 8000/16000/24000/32000/44100/48000"
+                    ))
+                })?;
+                StoredWaveform::Pcm {
+                    samples: bytes.into_iter().map(|b| b as i8).collect(),
+                    rate_code,
+                    vmax_mv: config.vmax_mv,
+                    scale: waveform.scale,
+                }
+            }
+        };
+        effects.insert(name, stored);
+    }
+    Ok(effects)
+}
+
 pub trait Backend: Send {
     fn play(&mut self, duration_ms: u32, intensity: f64) -> io::Result<()>;
     /// Plays a waveform the actuator stores, once, to its own end.
-    fn play_waveform(&mut self, _index: u16, _intensity: f64) -> io::Result<()> {
+    fn play_waveform(&mut self, _waveform: &StoredWaveform, _intensity: f64) -> io::Result<()> {
         Err(io::Error::other("this backend plays no stored waveforms"))
     }
     fn stop(&mut self) -> io::Result<()>;
@@ -24,7 +110,7 @@ pub struct Device {
     /// Found through udev tagging rather than configured, so it follows hotplug.
     pub tagged: bool,
     /// The named effects it stores.
-    pub effects: BTreeMap<String, Waveform>,
+    pub effects: BTreeMap<String, StoredWaveform>,
     /// Minimum duration in ms for nonzero steps.
     pub min_duration_ms: u32,
 }
@@ -48,7 +134,7 @@ pub fn discover(config: &Config) -> io::Result<BTreeMap<String, Device>> {
         if paths.contains(&canonical) {
             return Err(io::Error::other("device configured more than once"));
         }
-        let mut device = open(entry)?;
+        let mut device = open(entry, &config.waveform_config())?;
         device.node = canonical.clone();
         paths.push(canonical);
         devices.insert(entry.id.clone(), device);
@@ -69,6 +155,7 @@ pub fn discover(config: &Config) -> io::Result<BTreeMap<String, Device>> {
             &found,
             config.effects.get(&found.id),
             config.min_duration_ms.get(&found.id).copied().unwrap_or(0),
+            &config.waveform_config(),
         ) {
             Ok(device) => {
                 devices.insert(found.id, device);
@@ -102,34 +189,44 @@ pub fn open_tagged(
     found: &Tagged,
     effects: Option<&String>,
     min_duration_ms: u32,
+    waveform: &WaveformConfig,
 ) -> io::Result<Device> {
-    let mut device = open(&DeviceConfig {
-        id: found.id.clone(),
-        backend: "evdev".into(),
-        path: found.node.clone(),
-        gain: None,
-        gain_max: None,
-        effects: effects.cloned(),
-        min_duration_ms,
-    })?;
+    let mut device = open(
+        &DeviceConfig {
+            id: found.id.clone(),
+            backend: "evdev".into(),
+            path: found.node.clone(),
+            gain: None,
+            gain_max: None,
+            effects: effects.cloned(),
+            min_duration_ms,
+        },
+        waveform,
+    )?;
     device.tagged = true;
     Ok(device)
 }
 
-fn open(config: &DeviceConfig) -> io::Result<Device> {
-    let effects =
-        parse_effects(config.effects.as_deref().unwrap_or("")).map_err(io::Error::other)?;
+fn open(config: &DeviceConfig, waveform: &WaveformConfig) -> io::Result<Device> {
+    let parsed = parse_effects(config.effects.as_deref().unwrap_or(""))
+        .map_err(io::Error::other)?;
+    let has_effects = !parsed.is_empty();
+    let effects = if config.backend == "evdev" {
+        resolve_effects(parsed, waveform)?
+    } else {
+        BTreeMap::new()
+    };
     let (backend, intensity): (Box<dyn Backend>, bool) = match config.backend.as_str() {
         "evdev" => {
             let backend = Evdev::open(&config.path)?;
-            if !effects.is_empty() && !backend.custom {
+            if has_effects && !backend.custom {
                 return Err(io::Error::other(
                     "effects require FF_PERIODIC with FF_CUSTOM",
                 ));
             }
             (Box::new(backend), true)
         }
-        "sysfs" if !effects.is_empty() => {
+        "sysfs" if has_effects => {
             return Err(io::Error::other("sysfs devices store no effects"));
         }
         "sysfs" => {
@@ -296,7 +393,7 @@ impl Backend for Evdev {
         self.playing = effect.id;
         self.event(effect.id, 1)
     }
-    fn play_waveform(&mut self, index: u16, intensity: f64) -> io::Result<()> {
+    fn play_waveform(&mut self, waveform: &StoredWaveform, intensity: f64) -> io::Result<()> {
         if !self.custom {
             return Err(io::Error::other("device stores no waveforms"));
         }
@@ -304,15 +401,42 @@ impl Backend for Evdev {
         if intensity == 0.0 {
             return Ok(());
         }
-        let mut data = index as i16;
-        // SAFETY: zeroed ff_effect is valid; the selected union is filled below.
         let mut effect: libc::ff_effect = unsafe { std::mem::zeroed() };
         effect.type_ = FF_PERIODIC;
         effect.id = self.waveform_id;
-        // A periodic effect's full scale is 0x7fff.
-        let magnitude = (intensity * f64::from(i16::MAX)).round() as i16;
-        // SAFETY: as for the rumble, FF_PERIODIC selects ff_periodic_effect;
-        // custom_data points at `data`, which outlives the upload below.
+        let (mut index_data, mut pcm_data) = match waveform {
+            StoredWaveform::Index { index, .. } => (Some(*index as i16), Vec::new()),
+            StoredWaveform::Pcm {
+                samples,
+                rate_code,
+                vmax_mv,
+                ..
+            } => {
+                let mut data = Vec::with_capacity(samples.len() + 2);
+                data.push(i16::from(*rate_code));
+                data.push(*vmax_mv as i16);
+                for &s in samples {
+                    let scaled = (f64::from(s) * intensity).round().clamp(-128.0, 127.0) as i8;
+                    data.push(i16::from(scaled));
+                }
+                (None, data)
+            }
+        };
+        let (magnitude, custom_len, custom_data) = if let Some(_) = index_data {
+            // Built-in wavetable index: one s16 custom_data value, periodic
+            // magnitude is the intensity.
+            (
+                (intensity * f64::from(i16::MAX)).round() as i16,
+                1u16,
+                &mut index_data as *mut i16,
+            )
+        } else {
+            // Raw qcom-spmi-haptics FIFO stream. The kernel ignores the
+            // periodic magnitude here; intensity was applied to the samples.
+            (0, pcm_data.len() as u16, pcm_data.as_mut_ptr())
+        };
+        // SAFETY: zeroed ff_effect is valid; the selected union is filled
+        // below and custom_data points at a live buffer through the upload.
         unsafe {
             effect
                 .u
@@ -325,8 +449,8 @@ impl Backend for Evdev {
                     offset: 0,
                     phase: 0,
                     envelope: std::mem::zeroed(),
-                    custom_len: 1,
-                    custom_data: &mut data,
+                    custom_len,
+                    custom_data,
                 })
         };
         // SAFETY: EVIOCSFF reads/writes one initialized ff_effect.

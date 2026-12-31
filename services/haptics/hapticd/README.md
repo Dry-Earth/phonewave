@@ -73,6 +73,24 @@ Use the names `tick`, `click`, `heavy-click` and `texture-tick` for those
 roles, so one client call fits every phone that has them. A device without
 an effect rejects it, and its clients play their own pattern instead.
 
+A device that streams raw signed 8-bit PCM through `FF_CUSTOM` (the Qualcomm
+`qcom-spmi-haptics` FIFO layout) names a file instead of an index. The file
+is uploaded as `[rate_code, vmax_mv, samples...]`, with the requested
+intensity applied to the samples, and is limited to 49152 samples:
+
+```json
+{
+  "waveform_dir": "/usr/lib/modules/6.6.0/hapticd/effects",
+  "waveform_rate_hz": 24000,
+  "waveform_vmax_mv": 2520,
+  "effects": {"builtin": "tick=tick.s8@1.0 click=click.s8@1.0"}
+}
+```
+
+`waveform_rate_hz` accepts 8000, 16000, 24000, 32000, 44100 or 48000 Hz;
+`waveform_vmax_mv` 0 leaves the driver's rated peak in place. Relative paths
+are resolved under `waveform_dir`.
+
 Restart after configuration changes. Tagged devices that appear or go away
 while hapticd runs (a driver that probes late, a reconnected device) are
 picked up through udev; configured devices are not. `sudo hapticctl rescan`

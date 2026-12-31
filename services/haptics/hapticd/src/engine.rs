@@ -1,5 +1,5 @@
 use crate::{
-    Config, DeviceInfo, Step,
+    Config, DeviceInfo, Step, WaveformConfig,
     backend::{self, Device},
     validate_pattern,
 };
@@ -93,6 +93,8 @@ pub struct Engine {
     stored: BTreeMap<String, String>,
     /// `Config::min_duration_ms`, for devices that appear later.
     min_durations: BTreeMap<String, u32>,
+    /// Raw PCM waveform settings, for devices that appear later.
+    waveform: WaveformConfig,
 }
 
 impl Engine {
@@ -104,6 +106,7 @@ impl Engine {
             next_id: 1,
             stored: BTreeMap::new(),
             min_durations: BTreeMap::new(),
+            waveform: WaveformConfig::default(),
         }
     }
     fn play(
@@ -184,16 +187,17 @@ impl Engine {
             .get_mut(&selected)
             .ok_or("haptic device is unavailable")?;
         // Clients fall back to their own pattern where a device lacks it.
-        let waveform = *device
+        let waveform = device
             .effects
             .get(effect)
+            .cloned()
             .ok_or("effect is not stored by this device")?;
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or("effect IDs exhausted")?;
         self.effects.remove(&selected);
         if let Err(error) = device
             .backend
-            .play_waveform(waveform.index, intensity * waveform.scale)
+            .play_waveform(&waveform, intensity * waveform.scale())
         {
             let _ = device.backend.stop();
             return Err(error.to_string());
@@ -252,6 +256,7 @@ impl Engine {
             &found,
             self.stored.get(&found.id),
             self.min_durations.get(&found.id).copied().unwrap_or(0),
+            &self.waveform,
         ) {
             Ok(device) => {
                 eprintln!("hapticd: {} added", found.id);
@@ -356,6 +361,7 @@ pub fn spawn(config: Config) -> Result<(Handle, thread::JoinHandle<()>), String>
     let mut engine = Engine::new(devices, config.default_device.clone());
     engine.stored = config.effects.clone();
     engine.min_durations = config.min_duration_ms.clone();
+    engine.waveform = config.waveform_config();
     let worker = thread::Builder::new()
         .name("haptic-output".into())
         .spawn(move || {
@@ -474,7 +480,7 @@ fn watch(socket: &udev::MonitorSocket, tx: &mpsc::SyncSender<Command>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::Backend;
+    use crate::backend::{Backend, StoredWaveform};
     use std::{
         io,
         sync::{Arc, Mutex},
@@ -486,7 +492,15 @@ mod tests {
             Ok(())
         }
         // Recorded as (index + 1000, intensity).
-        fn play_waveform(&mut self, index: u16, strength: f64) -> io::Result<()> {
+        fn play_waveform(
+            &mut self,
+            waveform: &StoredWaveform,
+            strength: f64,
+        ) -> io::Result<()> {
+            let index = match waveform {
+                StoredWaveform::Index { index, .. } => *index,
+                StoredWaveform::Pcm { .. } => 0,
+            };
             self.0
                 .lock()
                 .unwrap()
@@ -510,7 +524,22 @@ mod tests {
             backend: Box::new(Recorder(log.clone())),
             node: "/dev/input/event9".into(),
             tagged: true,
-            effects: crate::parse_effects("click=2@0.5 tick=9").unwrap(),
+            effects: BTreeMap::from([
+                (
+                    "click".into(),
+                    StoredWaveform::Index {
+                        index: 2,
+                        scale: 0.5,
+                    },
+                ),
+                (
+                    "tick".into(),
+                    StoredWaveform::Index {
+                        index: 9,
+                        scale: 1.0,
+                    },
+                ),
+            ]),
             min_duration_ms: 0,
         };
         (

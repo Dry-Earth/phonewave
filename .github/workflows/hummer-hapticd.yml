@@ -1,0 +1,38 @@
+name: hummer-hapticd
+
+on:
+  push:
+    paths:
+      - 'services/haptics/hapticd/**'
+      - '.github/workflows/hummer-hapticd.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev pkg-config
+      - name: Test hapticd on host
+        working-directory: services/haptics/hapticd
+        run: cargo test --locked
+      - name: Install cross compiler and Rust target
+        run: |
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          rustup target add aarch64-unknown-linux-gnu
+      - name: Build hapticd
+        working-directory: services/haptics/hapticd
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --locked --target aarch64-unknown-linux-gnu
+          file target/aarch64-unknown-linux-gnu/release/hapticd target/aarch64-unknown-linux-gnu/release/hapticctl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hapticd-hummer
+          path: |
+            services/haptics/hapticd/target/aarch64-unknown-linux-gnu/release/hapticd
+            services/haptics/hapticd/target/aarch64-unknown-linux-gnu/release/hapticctl
