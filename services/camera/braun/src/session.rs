@@ -167,7 +167,8 @@ fn max_size(camera: &Camera) -> Option<(u32, u32)> {
 /// The sensor mode a camera opens in for live preview when the client does
 /// not request an explicit mode.  These are the fastest useful modes:
 /// - IMX906 main: 2x2 binned 4096x3072 (about 17 fps)
-/// - IMX471 front: 1928x1088 2x2 binned (about 28 fps; 16:9 sensor crop)
+/// - IMX471 front: full 4608x3456; the only binned mode is a 16:9 crop that
+///   loses too much of the viewfinder, so keep the full field of view
 /// - IMX355 ultrawide: 1640x1232 2x2 binned full field of view (about 28 fps)
 /// - OV02B10 macro: already small and fast at 1600x1200 (about 27 fps)
 /// Still photos always use `max_size` above, so preview speed does not lower
@@ -175,7 +176,6 @@ fn max_size(camera: &Camera) -> Option<(u32, u32)> {
 fn preview_size(camera: &Camera) -> Option<(u32, u32)> {
     match camera.model.as_str() {
         "imx906" => Some((4096, 3072)),
-        "imx471" => Some((1928, 1088)),
         "imx355" => Some((1640, 1232)),
         _ => None,
     }
