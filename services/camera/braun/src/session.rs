@@ -150,13 +150,35 @@ fn find(id: &str) -> Option<Arc<Camera>> {
     have(&cameras(false)).or_else(|| have(&cameras(true)))
 }
 
-/// The default sensor mode of a camera: the largest the driver offers that
-/// braun knows how to develop. The IMX906 (hummer main) opens in its full
-/// 50MP 8192x6144 remosaic mode so the viewfinder and every photo are at
-/// maximum resolution; the other cameras are already probed in their largest
-/// mode (IMX355 3280x2464, OV02B10 1600x1200, IMX471 1928x1088).
-fn default_size(camera: &Camera) -> Option<(u32, u32)> {
-    (camera.model == "imx906").then_some((8192, 6144))
+/// The maximum-resolution still mode of a camera: every shutter capture
+/// switches to this sensor mode when the live preview is using a faster
+/// binned/cropped mode.  IMX906 50MP 8192x6144, IMX471 16MP 4608x3456,
+/// IMX355 3280x2464, OV02B10 1600x1200.
+fn max_size(camera: &Camera) -> Option<(u32, u32)> {
+    match camera.model.as_str() {
+        "imx906" => Some((8192, 6144)),
+        "imx471" => Some((4608, 3456)),
+        "imx355" => Some((3280, 2464)),
+        "ov02b10" => Some((1600, 1200)),
+        _ => None,
+    }
+}
+
+/// The sensor mode a camera opens in for live preview when the client does
+/// not request an explicit mode.  These are the fastest useful modes:
+/// - IMX906 main: 2x2 binned 4096x3072 (about 17 fps)
+/// - IMX471 front: 1928x1088 2x2 binned (about 28 fps; 16:9 sensor crop)
+/// - IMX355 ultrawide: 1640x1232 2x2 binned full field of view (about 28 fps)
+/// - OV02B10 macro: already small and fast at 1600x1200 (about 27 fps)
+/// Still photos always use `max_size` above, so preview speed does not lower
+/// photo resolution.
+fn preview_size(camera: &Camera) -> Option<(u32, u32)> {
+    match camera.model.as_str() {
+        "imx906" => Some((4096, 3072)),
+        "imx471" => Some((1928, 1088)),
+        "imx355" => Some((1640, 1232)),
+        _ => None,
+    }
 }
 
 /// Serves the client at the other end of `socket` until it leaves.
@@ -333,7 +355,7 @@ impl Session {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let base = find(id).ok_or_else(|| format!("no camera {id}"))?;
-        let size = size.or_else(|| default_size(&base));
+        let size = size.or_else(|| preview_size(&base));
         let camera = match size {
             Some((width, height)) if base.width != width || base.height != height => {
                 Arc::new(base.at_size(width, height).map_err(|error| format!("{}: {error}", base.name))?)
@@ -431,7 +453,7 @@ impl Session {
                 let shot = $shot;
                 let size = $size;
                 let fds = $fds;
-                let max_size = default_size(&base)
+                let max_size = max_size(&base)
                     .filter(|&(w, h)| w > camera.width || h > camera.height)
                     .filter(|_| camera.width <= 4096 && recorder.is_none());
                 if let Some((max_w, max_h)) = max_size {
@@ -508,7 +530,7 @@ impl Session {
                 };
                 match request {
                     Request::Open(next) => {
-                        let desired = find(&next).and_then(|camera| default_size(&camera));
+                        let desired = find(&next).and_then(|camera| preview_size(&camera));
                         if next != id || size != desired {
                             return Ok(Stop::Open(next, None));
                         }
