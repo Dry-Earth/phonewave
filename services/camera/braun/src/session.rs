@@ -1035,10 +1035,20 @@ fn burst(device: &mut Device, exposure: Exposure) -> std::io::Result<Vec<Group>>
     // development time bounded instead of holding 16 full-size raws.
     let high_res = camera.width >= 7000 || camera.height >= 5000;
     // In dim light a single 50MP frame is noticeably noisier than the stock
-    // camera; take two full-resolution frames there and let the existing
-    // alignment/merge average their noise. Bright light keeps one frame.
-    let dark = exposure.gain * exposure.digital >= 4.0;
-    let high_bracket: [(f32, usize); 1] = if dark { [(1.0, 2)] } else { [(1.0, 1)] };
+    // camera; take more full-resolution frames and let the existing
+    // alignment/merge average their noise. Bright light keeps one frame, dim
+    // indoor uses two, darker scenes three, and night four.
+    let sensitivity = exposure.gain * exposure.digital;
+    let high_frames = if sensitivity >= 12.0 {
+        4
+    } else if sensitivity >= 4.0 {
+        3
+    } else if sensitivity >= 1.75 {
+        2
+    } else {
+        1
+    };
+    let high_bracket: [(f32, usize); 1] = [(1.0, high_frames)];
     let bracket: &[(f32, usize)] = if high_res { &high_bracket } else { &BRACKET };
     let mut groups = Vec::new();
     for &(factor, count) in bracket {
