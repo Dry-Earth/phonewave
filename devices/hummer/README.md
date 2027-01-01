@@ -19,7 +19,7 @@ and the `oneplus,hummer-aa590` panel driver).
 | Bluetooth (WCN7860) | qca/gngbtfw20.mbn + qca/gngbtnv20.bin carried in `boot/tail/firmware/qca/` |
 | Haptics (PMIH0108 HAP530 LRA) | `qcom,spmi-haptics` node added in the DTS (`CONFIG_INPUT_QCOM_SPMI_HAPTICS=y`), pending test |
 | Charging (SC8517) | not ported; the i2c hub QUP (geniqup@9c0000) is disabled in the DTS until its AHB clock is fixed |
-| Audio, cameras, NFC | not ported (ADSP/CDSP remoteprocs enabled in the DTS) |
+| Audio, cameras, NFC | Audio/UCM and four cameras work; main-camera OIS runs on the ADSP (`hummer-ois` / `sns_ois_system`); SN220 NFC firmware download works, eSE HCI access still blocked |
 | IR blaster | `spi5` + `ir-spi-led` added in the DTS (`CONFIG_IR_SPI=y`), pending test |
 
 ## Boot tail
@@ -75,6 +75,47 @@ and the `oneplus,hummer-aa590` panel driver).
   `/sys/devices/platform/project-info/feature_map` before dmail starts the
   modem. The SM8750 modem needs this record, together with rmtfs's OnePlus
   board block, to report its IMEIs.
+- `libexec/hummer-ois` + `hummer-ois.service` (+
+  `multi-user.target.wants/hummer-ois.service`): main-camera OIS daemon. The
+  DW9828 OIS is not on CCI; the ADSP's SSC `sns_ois_system` service owns it.
+  The daemon follows the IMX906 runtime-PM state and speaks QRTR QMI service
+  400 (SNS client): it looks up the `ois_system` SUID, sends
+  `SNS_OIS_SYSTEM_MSGID_START` (524) with the stock thresholds and mode 3
+  while the sensor streams, drains the OIS event stream, and sends disable
+  (message id 10) when the sensor suspends. It starts and stops inside the
+  boot tail, so no rootfs `/usr/local` copy is needed.
+- `ois/self_ois.ocfg`: private stock OIS orientation/fusion/configuration
+  file copied into the boot tail by the private kernel workflow
+  (`Dry-Earth/hummer-ace5pro-tuning`), never stored in this public repo.
+- `libexec/hummer-hexagonfs-prep` +
+  `systemd/system/hexagonrpcd-stock-sensors@adsp.service.d/10-hummer-files.conf`:
+  runs after `stock-sensors` lays out `/run/hexagonrpcd`, copies the tail's
+  `ois/self_ois.ocfg` to `/run/hexagonrpcd/camera/self_ois.ocfg` (the host
+  side of `/odm/etc/camera/self_ois.ocfg`), and writes the board PCB version
+  from `/sys/devices/platform/project-info/pcb` to
+  `/run/hexagonrpcd/proc/oplusVersion/pcbVersion`.
+  `services/sensors/hexagonrpcd/0008-rpcd-serve-odm-camera-and-oplus-proc.patch`
+  extends hexagonrpcd's virtual root with `/odm/etc/camera -> camera/` and
+  `/proc/oplusVersion -> proc/oplusVersion/`, so the ADSP can actually open
+  those files.
+- `libexec/hummer-wait-cdsprpcd` + `npud.service.d/10-hummer-wait-cdsprpcd.conf`:
+  waits until cdsprpcd has opened the CDSP FastRPC node before starting npud,
+  avoiding the boot race where npud fails to open
+  `fastrpc_shell_unsigned_3`.
+- `systemd/system/hexagonrpcd@adsp.service.d/20-hummer-node-order.conf`:
+  orders hexagonrpcd after `dev-fastrpc\x2dadsp\x2dsecure.device` so its
+  first start does not hit a missing device node and restart.
+- `systemd/system/hexagonrpcd@adsp.service.d/10-hummer-noise.conf`,
+  `cdsprpcd.service.d/10-hummer-noise.conf`, `npud.service.d/20-hummer-noise.conf`:
+  `LogFilterPatterns` drop-ins hiding optional missing sensor variants,
+  `pcbVersion`/`sns_odp_config_params.bin`, and optional `*.farf`/`oemconfig`
+  messages. Patterns are written as one alternation regex `(...|...)` so
+  systemd treats the whole value as one filter regex.
+- `dmail/device.toml` + `image/recipes/dmail/PKGBUILD`: IPA v5.5 embedded
+  data endpoints on `rmnet_ipa0`, QMAP v5, `[ims]` OnePlus/PKR110 ColorOS 17
+  build identity for VoLTE, and a dependency on
+  `mobile-broadband-provider-info` so dmail can pick the SIM's APN
+  (`cmnet`, `3gnet`, `ctnet`/`ctlte`, etc.).
 
 ## Wi-Fi
 
