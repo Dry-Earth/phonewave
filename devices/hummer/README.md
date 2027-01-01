@@ -98,6 +98,16 @@ and the `oneplus,hummer-aa590` panel driver).
   extends hexagonrpcd's virtual root with `/odm/etc/camera -> camera/` and
   `/proc/oplusVersion -> proc/oplusVersion/`, so the ADSP can actually open
   those files.
+- `libexec/hexagonrpcd` + `libexec/libhexagonrpc.so.0.5` +
+  `hummer-hexagonrpcd-overrides.service` (+
+  `systemd/system/hexagonrpcd.service.d/60-hummer-overrides.conf` and
+  `hexagonrpcd@adsp.service.d/30-hummer-overrides.conf`): the patched
+  hexagonrpcd built from `image/recipes/hexagonrpcd` (upstream `da7a374` with
+  patches `0001`..`0008`) and its matching `libhexagonrpc`. The override
+  service installs them to `/usr/bin/hexagonrpcd` and
+  `/usr/lib/hexagonrpcd/libhexagonrpc.so.0.5` before hexagonrpcd starts, and
+  the drop-ins set `LD_LIBRARY_PATH` to that directory. A `hexagonrpcd`
+  package update therefore cannot replace the mapping the ADSP needs.
 - `libexec/hummer-wait-cdsprpcd` + `npud.service.d/10-hummer-wait-cdsprpcd.conf`:
   waits until cdsprpcd has opened the CDSP FastRPC node before starting npud,
   avoiding the boot race where npud fails to open

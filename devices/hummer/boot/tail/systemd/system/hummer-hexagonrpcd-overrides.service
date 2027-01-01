@@ -1,0 +1,11 @@
+[Unit]
+Description=Install hummer's patched hexagonrpcd and its library from the boot tail
+ConditionPathExists=/usr/lib/modules/%v/libexec/hexagonrpcd
+DefaultDependencies=no
+After=local-fs.target
+Before=hexagonrpcd.service hexagonrpcd@adsp.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/install -Dm755 /usr/lib/modules/%v/libexec/hexagonrpcd /usr/bin/hexagonrpcd
+ExecStart=/usr/bin/install -Dm755 /usr/lib/modules/%v/libexec/libhexagonrpc.so.0.5 /usr/lib/hexagonrpcd/libhexagonrpc.so.0.5
