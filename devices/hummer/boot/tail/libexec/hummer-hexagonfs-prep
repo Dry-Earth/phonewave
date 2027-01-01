@@ -9,7 +9,7 @@ root=${1:-/run/hexagonrpcd}
 release=$(uname -r)
 self_ois="/usr/lib/modules/$release/ois/self_ois.ocfg"
 if [ -f "$self_ois" ]; then
-	install -D -m 0644 "$self_ois" "$root/odm/etc/camera/self_ois.ocfg"
+	install -D -m 0644 "$self_ois" "$root/camera/self_ois.ocfg"
 fi
 
 pcb=/sys/devices/platform/project-info/pcb

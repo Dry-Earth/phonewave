@@ -1,0 +1,95 @@
+diff --git a/hexagonrpcd/rpcd_builder.c b/hexagonrpcd/rpcd_builder.c
+index 95afa15..6a721c2 100644
+--- a/hexagonrpcd/rpcd_builder.c
++++ b/hexagonrpcd/rpcd_builder.c
+@@ -28,8 +28,10 @@
+ // These paths are relative, with a prepended '/' if missing from previous segments
+ #define ACDBDATA		"/acdb/"
+ #define DSP_LIBS		"/dsp/"
++#define ODM_CAMERA		"/camera/"
+ #define ODM_SENSOR_CONFIG	"/odm/sensor/config/"
+ #define ODM_SENSORS_CONFIG	"/odm/sensors/config/"
++#define PROC_OPLUS_VERSION	"/proc/oplusVersion/"
+ #define SENSORS_CONFIG		"/sensors/config/"
+ #define SENSORS_REGISTRY	"/sensors/registry/"
+ #define SENSORS_FACTORY_DATA	"/sensors/registry/factory_data"
+@@ -114,16 +116,19 @@ static struct hexagonfs_dirent *hfs_map_or_empty(const char *name, const char *p
+  */
+ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ {
+-	char *acdbdata, *dsp_libs, *odm_sensor_cfg, *odm_sns_cfg, *sns_cfg,
+-	     *sns_reg, *sns_reg_config, *factory_data, *socinfo;
++	char *acdbdata, *dsp_libs, *odm_camera, *odm_sensor_cfg, *odm_sns_cfg,
++	     *proc_oplus_version, *sns_cfg, *sns_reg, *sns_reg_config,
++	     *factory_data, *socinfo;
+ 	size_t n_prefix;
+ 	struct hexagonfs_dirent *persist_dir, *vendor_dir;
+ 
+ 	n_prefix = strlen(prefix);
+ 
+ 	acdbdata = malloc(n_prefix + strlen(ACDBDATA) + 1);
++	odm_camera = malloc(n_prefix + strlen(ODM_CAMERA) + 1);
+ 	odm_sensor_cfg = malloc(n_prefix + strlen(ODM_SENSOR_CONFIG) + 1);
+ 	odm_sns_cfg = malloc(n_prefix + strlen(ODM_SENSORS_CONFIG) + 1);
++	proc_oplus_version = malloc(n_prefix + strlen(PROC_OPLUS_VERSION) + 1);
+ 	sns_cfg = malloc(n_prefix + strlen(SENSORS_CONFIG) + 1);
+ 	sns_reg = malloc(n_prefix + strlen(SENSORS_REGISTRY) + 1);
+ 	sns_reg_config = malloc(n_prefix + strlen(SNS_REG_CONFIG) + 1);
+@@ -137,6 +142,11 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 		strcat(acdbdata, ACDBDATA);
+ 	}
+ 
++	if (odm_camera != NULL) {
++		strcpy(odm_camera, prefix);
++		strcat(odm_camera, ODM_CAMERA);
++	}
++
+ 	if (odm_sensor_cfg != NULL) {
+ 		strcpy(odm_sensor_cfg, prefix);
+ 		strcat(odm_sensor_cfg, ODM_SENSOR_CONFIG);
+@@ -147,6 +157,11 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 		strcat(odm_sns_cfg, ODM_SENSORS_CONFIG);
+ 	}
+ 
++	if (proc_oplus_version != NULL) {
++		strcpy(proc_oplus_version, prefix);
++		strcat(proc_oplus_version, PROC_OPLUS_VERSION);
++	}
++
+ 	if (sns_cfg != NULL) {
+ 		strcpy(sns_cfg, prefix);
+ 		strcat(sns_cfg, SENSORS_CONFIG);
+@@ -205,7 +220,7 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 				)
+ 			);
+ 
+-	return hfs_mkdir("/", 7,
++	return hfs_mkdir("/", 8,
+ 			hfs_mkdir("mnt", 1,
+ 				hfs_mkdir("vendor", 1,
+ 					persist_dir
+@@ -213,10 +228,12 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 			),
+ 			/*
+ 			 * Some vendors keep the sensor configuration on the odm
+-			 * partition and point the DSP there.
++			 * partition and point the DSP there. Oplus camera userspace
++			 * files such as self_ois.ocfg are read from /odm/etc/camera.
+ 			 */
+ 			hfs_mkdir("odm", 1,
+-				hfs_mkdir("etc", 2,
++				hfs_mkdir("etc", 3,
++					hfs_map_or_empty("camera", odm_camera),
+ 					hfs_mkdir("sensor", 1,
+ 						hfs_map_or_empty("config", odm_sensor_cfg)
+ 					),
+@@ -226,6 +243,9 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 				)
+ 			),
+ 			persist_dir,
++			hfs_mkdir("proc", 1,
++				hfs_map_or_empty("oplusVersion", proc_oplus_version)
++			),
+ 			hfs_mkdir("sys", 1,
+ 				hfs_mkdir("devices", 1,
+ 					hfs_map_or_empty("soc0", socinfo)
