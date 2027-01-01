@@ -1,0 +1,35 @@
+name: hummer-steinerd
+
+on:
+  push:
+    branches: [hummer-steinerd-rotv]
+    paths:
+      - 'services/sensors/steinerd/**'
+      - '.github/workflows/hummer-steinerd.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross compiler and Rust target
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          rustup target add aarch64-unknown-linux-gnu
+          rustc --version
+      - name: Build steinerd
+        working-directory: services/sensors/steinerd
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --locked --target aarch64-unknown-linux-gnu
+          file target/aarch64-unknown-linux-gnu/release/steinerd target/aarch64-unknown-linux-gnu/release/steinerctl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hummer-steinerd-aarch64
+          path: |
+            services/sensors/steinerd/target/aarch64-unknown-linux-gnu/release/steinerd
+            services/sensors/steinerd/target/aarch64-unknown-linux-gnu/release/steinerctl
+          if-no-files-found: error

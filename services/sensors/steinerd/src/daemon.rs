@@ -217,10 +217,16 @@ struct Sensor {
 impl Sensor {
     /// How to start it on the sensor core: `None` on change, else the
     /// lowest rate it offers.
-    fn rate(&self) -> Option<f32> {
+    fn rate(&self, source: Source) -> Option<f32> {
         let attrs = self.attrs.as_ref()?;
         if attrs.on_change() {
             return None;
+        }
+        // The QTI Rotation Vector on the SM8750 sensor core advertises
+        // 5..200 Hz but only emits measurements at 100 Hz or above. The
+        // daemon throttles heading to 20 Hz anyway, so ask for 100 Hz.
+        if source == Source::RotationVector {
+            return Some(100.0);
         }
         attrs.rates().into_iter().reduce(f32::min)
     }
@@ -846,7 +852,7 @@ impl State {
             }
             let done = match (hub, sensor.uid, sensor.usf.as_mut()) {
                 (Hubs::Ssc(core), Some(uid), _) => if want {
-                    core.enable(uid, sensor.rate()).await
+                    core.enable(uid, sensor.rate(source)).await
                 } else {
                     core.disable(uid).await
                 }
