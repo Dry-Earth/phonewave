@@ -1,0 +1,21 @@
+#!/bin/sh
+# Wait until cdsprpcd has opened the CDSP's FastRPC node. Without this npud
+# can race the root listener at boot and fail to open fastrpc_shell_unsigned_3.
+set -u
+
+i=0
+while [ "$i" -lt 100 ]; do
+	for pid in $(pidof cdsprpcd 2>/dev/null); do
+		for fd in /proc/"$pid"/fd/*; do
+			target=$(readlink "$fd" 2>/dev/null) || continue
+			case $target in
+			/dev/fastrpc-cdsp|/dev/fastrpc-cdsp-secure)
+				exit 0
+				;;
+			esac
+		done
+	done
+	i=$((i + 1))
+	sleep 0.1
+done
+exit 0

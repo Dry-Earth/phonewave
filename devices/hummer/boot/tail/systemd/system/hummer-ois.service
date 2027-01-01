@@ -1,0 +1,14 @@
+[Unit]
+Description=Main camera OIS (ADSP ois_system) while the IMX906 streams
+Wants=hexagonrpcd@adsp.service
+After=hexagonrpcd@adsp.service
+
+[Service]
+ExecStart=/usr/lib/modules/%v/libexec/hummer-ois
+Restart=on-failure
+RestartSec=2
+DynamicUser=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
