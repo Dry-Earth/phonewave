@@ -1,0 +1,10 @@
+[Unit]
+Description=Install hummer's NFC host bridge and configure Droidloom for eSE
+ConditionPathExists=/usr/lib/modules/%v/libexec/hummer-nfc-overrides
+DefaultDependencies=no
+After=local-fs.target
+Before=droidloomd.service hummer-nfc-bridge.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/modules/%v/libexec/hummer-nfc-overrides %v

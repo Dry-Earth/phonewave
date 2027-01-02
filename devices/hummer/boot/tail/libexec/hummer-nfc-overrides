@@ -1,0 +1,63 @@
+#!/bin/sh
+# Install the NFC host bridge from the boot tail and teach Droidloom's cell
+# configuration about the custom vendor image and the bridge's runtime folder.
+set -eu
+release=${1:?usage: hummer-nfc-overrides RELEASE}
+tail=/usr/lib/modules/$release
+dest=/usr/lib/hummer-nfc
+
+install -d -m 755 "$dest"
+if [ -f "$tail/libexec/hummer-nfc-bridged" ]; then
+	install -Dm755 "$tail/libexec/hummer-nfc-bridged" \
+		"$dest/hummer-nfc-bridged"
+fi
+
+[ -f /etc/droidloom/cell.json ] || exit 0
+
+python3 - "$dest/vendor.raw.img" <<'PY'
+import json
+import os
+import sys
+import tempfile
+
+path = "/etc/droidloom/cell.json"
+vendor = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as f:
+        cell = json.load(f)
+except FileNotFoundError:
+    sys.exit(0)
+
+changed = False
+if os.path.exists(vendor):
+    if cell.get("vendor_image") != vendor:
+        cell["vendor_image"] = vendor
+        changed = True
+elif cell.get("vendor_image") == vendor:
+    # Never point Droidloom at a vendor image that is not installed.
+    cell.pop("vendor_image", None)
+    changed = True
+
+dirs = cell.setdefault("android_runtime_directories", [])
+if not any(isinstance(d, dict) and d.get("target") == "/droidloom/hummer-nfc"
+           for d in dirs):
+    dirs.append({"source": "/run/hummer-nfc",
+                 "target": "/droidloom/hummer-nfc"})
+    changed = True
+
+if changed:
+    fd, tmp = tempfile.mkstemp(prefix="cell.json.",
+                               dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cell, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+PY

@@ -1,0 +1,15 @@
+[Unit]
+Description=Hummer NFC and OMAPI host bridge
+ConditionPathExists=/usr/lib/hummer-nfc/hummer-nfc-bridged
+Requires=hummer-nfc-overrides.service
+After=local-fs.target hummer-nfc-overrides.service
+Before=droidloomd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/hummer-nfc/hummer-nfc-bridged
+Restart=always
+RestartSec=1
+RuntimeDirectory=hummer-nfc
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes

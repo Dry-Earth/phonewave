@@ -19,7 +19,7 @@ and the `oneplus,hummer-aa590` panel driver).
 | Bluetooth (WCN7860) | qca/gngbtfw20.mbn + qca/gngbtnv20.bin carried in `boot/tail/firmware/qca/` |
 | Haptics (PMIH0108 HAP530 LRA) | `qcom,spmi-haptics` node added in the DTS (`CONFIG_INPUT_QCOM_SPMI_HAPTICS=y`), pending test |
 | Charging (SC8517) | not ported; the i2c hub QUP (geniqup@9c0000) is disabled in the DTS until its AHB clock is fixed |
-| Audio, cameras, NFC | Audio/UCM and four cameras work; main-camera OIS runs on the ADSP (`hummer-ois` / `sns_ois_system`); SN220 NFC firmware download and eSE HCI APDU access work (`nfcse io`), while the Android OMAPI/Weaver stack is not ported |
+| Audio, cameras, NFC | Audio/UCM and four cameras work; main-camera OIS runs on the ADSP (`hummer-ois` / `sns_ois_system`); SN220 NFC firmware download, eSE HCI APDUs and the Android OMAPI/Weaver stack work with the NFC vendor image and the boot-tail host bridge (`deploy/nfc` in the private tuning repository) |
 | IR blaster | `spi5` + `ir-spi-led` added in the DTS (`CONFIG_IR_SPI=y`), pending test |
 
 ## Boot tail
@@ -70,6 +70,16 @@ and the `oneplus,hummer-aa590` panel driver).
   loops over paired audio devices and connects the ones that are not
   connected, so paired earbuds come back after rebooting the phone or
   powering the earbuds on.
+- `libexec/hummer-nfc-overrides` + `libexec/hummer-nfc-bridged` (built from
+  the private tuning repository's `deploy/nfc/host/hummer-nfc-bridged.c`),
+  `systemd/system/hummer-nfc-bridge.service`,
+  `systemd/system/hummer-nfc-overrides.service` and
+  `systemd/system/droidloomd.service.d/10-hummer-nfc.conf`: install the host
+  bridge that passes the kernel's `/dev/nq-nci` fd to Droidloom, and merge
+  `/usr/lib/hummer-nfc/vendor.raw.img` and `/run/hummer-nfc` into
+  `/etc/droidloom/cell.json` before Droidloom starts. The vendor image itself
+  is too large for the 96 MiB boot partition and stays in the rootfs under
+  `/usr/lib/hummer-nfc/` (staged from the private tuning repository).
 - `libexec/hummer-modem-feature-map` + `hummer-modem-feature-map.service`:
   copies the `<Feature>` XML record from `oplusreserve1` into the kernel's
   `/sys/devices/platform/project-info/feature_map` before dmail starts the
