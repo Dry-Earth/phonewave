@@ -19,7 +19,7 @@ and the `oneplus,hummer-aa590` panel driver).
 | Bluetooth (WCN7860) | qca/gngbtfw20.mbn + qca/gngbtnv20.bin carried in `boot/tail/firmware/qca/` |
 | Haptics (PMIH0108 HAP530 LRA) | `qcom,spmi-haptics` node added in the DTS (`CONFIG_INPUT_QCOM_SPMI_HAPTICS=y`), pending test |
 | Charging (SC8517) | not ported; the i2c hub QUP (geniqup@9c0000) is disabled in the DTS until its AHB clock is fixed |
-| Audio, cameras, NFC | Audio/UCM and four cameras work; main-camera OIS runs on the ADSP (`hummer-ois` / `sns_ois_system`); SN220 NFC firmware download works, eSE HCI access still blocked |
+| Audio, cameras, NFC | Audio/UCM and four cameras work; main-camera OIS runs on the ADSP (`hummer-ois` / `sns_ois_system`); SN220 NFC firmware download and eSE HCI APDU access work (`nfcse io`), while the Android OMAPI/Weaver stack is not ported |
 | IR blaster | `spi5` + `ir-spi-led` added in the DTS (`CONFIG_IR_SPI=y`), pending test |
 
 ## Boot tail
